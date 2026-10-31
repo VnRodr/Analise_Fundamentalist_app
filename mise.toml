@@ -1,0 +1,10 @@
+[tools]
+java = "temurin-21.0.13+9.0.LTS"
+python = "3.14.10"
+gradle = "9.7.1"
+
+[settings]
+lockfile = true
+
+[env]
+_.python.venv = { path = ".venv", create = true }

@@ -1,0 +1,20 @@
+# Dados e arquivos locais
+data/*.db
+data/*.db-*
+.env
+.env.*
+
+# Java / Gradle
+.gradle/
+**/build/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Ferramentas
+.idea/
+.vscode/

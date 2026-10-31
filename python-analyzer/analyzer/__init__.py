@@ -1,0 +1,1 @@
+"""Análise fundamentalista local."""

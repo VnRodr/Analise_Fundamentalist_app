@@ -36,4 +36,20 @@ public final class CompanyRepository {
             }
         }
     }
+
+    public long findExistingB3Company(String ticker) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT id, currency FROM companies WHERE ticker = ? AND market = 'B3'")) {
+            statement.setString(1, ticker);
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()) {
+                    throw new IllegalArgumentException("Empresa B3 não cadastrada: " + ticker);
+                }
+                if (!"BRL".equals(result.getString("currency"))) {
+                    throw new IllegalArgumentException("Empresa B3 com moeda diferente de BRL: " + ticker);
+                }
+                return result.getLong("id");
+            }
+        }
+    }
 }

@@ -3,6 +3,7 @@
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -28,6 +29,17 @@ class FinancialItem:
     unit: str
     currency: str
     source_uri: str
+
+
+@dataclass(frozen=True)
+class MarketPrice:
+    date: date
+    close: Decimal
+    adjusted_close: Decimal | None
+    high: Decimal | None
+    currency: str
+    source_uri: str
+    collected_at: str
 
 
 def _connect(database: Path) -> sqlite3.Connection:
@@ -76,6 +88,49 @@ def items_for_period(database: Path, period_id: int) -> list[FinancialItem]:
             row["account_code"], row["account_name"],
             Decimal(row["amount"]) if row["amount"] is not None else None,
             row["unit"], row["currency"], row["source_uri"],
+        )
+        for row in rows
+    ]
+
+
+def list_market_prices(
+    database: Path,
+    ticker: str,
+    market: str,
+    start: date | None = None,
+    end: date | None = None,
+) -> list[MarketPrice]:
+    """Lê uma observação por pregão, escolhendo a coleta mais recente."""
+    if start is not None and end is not None and start > end:
+        raise ValueError("A data inicial deve ser anterior ou igual à data final")
+    with closing(_connect(database)) as connection:
+        rows = connection.execute(
+            """WITH ranked AS (
+                   SELECT p.price_date, p.close, p.adjusted_close, p.high,
+                          p.currency, s.source_uri, s.collected_at,
+                          ROW_NUMBER() OVER (
+                              PARTITION BY p.company_id, p.price_date
+                              ORDER BY julianday(s.collected_at) DESC, s.id DESC, p.id DESC
+                          ) AS position
+                   FROM market_prices AS p
+                   JOIN companies AS c ON c.id = p.company_id
+                   JOIN data_sources AS s ON s.id = p.source_id
+                   WHERE c.ticker = ? AND c.market = ?
+                     AND (? IS NULL OR p.price_date >= ?)
+                     AND (? IS NULL OR p.price_date <= ?)
+               )
+               SELECT price_date, close, adjusted_close, high, currency,
+                      source_uri, collected_at
+               FROM ranked WHERE position = 1 ORDER BY price_date""",
+            (ticker, market, str(start) if start else None, str(start) if start else None,
+             str(end) if end else None, str(end) if end else None),
+        ).fetchall()
+    return [
+        MarketPrice(
+            date.fromisoformat(row["price_date"]), Decimal(row["close"]),
+            Decimal(row["adjusted_close"]) if row["adjusted_close"] is not None else None,
+            Decimal(row["high"]) if row["high"] is not None else None,
+            row["currency"], row["source_uri"], row["collected_at"],
         )
         for row in rows
     ]

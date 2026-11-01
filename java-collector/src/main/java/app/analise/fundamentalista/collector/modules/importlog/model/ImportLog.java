@@ -17,4 +17,8 @@ public record ImportLog(Instant startedAt, Instant finishedAt, String status,
     public static ImportLog success(Instant startedAt, int recordsCount) {
         return new ImportLog(startedAt, Instant.now(), "SUCCESS", recordsCount, null);
     }
+
+    public static ImportLog failure(Instant startedAt, String errorMessage) {
+        return new ImportLog(startedAt, Instant.now(), "FAILED", 0, errorMessage);
+    }
 }

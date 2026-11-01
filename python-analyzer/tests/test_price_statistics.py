@@ -1,0 +1,95 @@
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+import sqlite3
+
+import pytest
+
+from analyzer.analytics.price_statistics import summarize_prices
+from analyzer.database.reader import MarketPrice, list_market_prices
+
+
+MIGRATIONS = Path(__file__).resolve().parents[2] / "database/migrations"
+
+
+def sample_price(day: str, close: str, high: str | None, currency: str = "BRL") -> MarketPrice:
+    return MarketPrice(date.fromisoformat(day), Decimal(close), None,
+                       Decimal(high) if high is not None else None,
+                       currency, "https://brapi.dev/sample", "2026-01-01T00:00:00Z")
+
+
+def test_reader_chooses_newest_snapshot_per_day_and_preserves_decimals(tmp_path):
+    database = tmp_path / "prices.db"
+    with sqlite3.connect(database) as connection:
+        connection.execute("PRAGMA foreign_keys = ON")
+        for migration in ("V001__initial.sql", "V002__import_request_uri.sql", "V003__market_price_high.sql"):
+            connection.executescript((MIGRATIONS / migration).read_text(encoding="utf-8"))
+        connection.execute(
+            "INSERT INTO companies(ticker, market, name, sector, currency) VALUES ('WEGE3', 'B3', 'WEG', 'Industrial', 'BRL')"
+        )
+        connection.executemany(
+            "INSERT INTO data_sources(provider, source_uri, collected_at, checksum) VALUES ('brapi', ?, ?, ?)",
+            [
+                ("https://brapi.dev/old", "2026-01-05T12:00:00Z", "old"),
+                ("https://brapi.dev/new", "2026-01-05T12:00:00.100Z", "new"),
+            ],
+        )
+        connection.executemany(
+            "INSERT INTO market_prices(company_id, price_date, close, high, currency, source_id) "
+            "VALUES (1, ?, ?, ?, 'BRL', ?)",
+            [
+                ("2026-01-02", "10.00", "10.20", 1),
+                ("2026-01-02", "11.001", "11.500", 2),
+                ("2026-01-05", "12.00", None, 2),
+            ],
+        )
+
+    prices = list_market_prices(database, "WEGE3", "B3", date(2026, 1, 2), date(2026, 1, 5))
+    assert len(prices) == 2
+    assert prices[0].close == Decimal("11.001")
+    assert prices[0].high == Decimal("11.500")
+    assert prices[0].source_uri == "https://brapi.dev/new"
+    assert prices[1].high is None
+    assert list_market_prices(database, "WEGE3", "B3", end=date(2026, 1, 2)) == prices[:1]
+    with pytest.raises(ValueError, match="data inicial"):
+        list_market_prices(database, "WEGE3", "B3", date(2026, 1, 5), date(2026, 1, 2))
+
+
+def test_week_and_month_use_each_trading_day_once_and_decimal_arithmetic():
+    prices = [
+        sample_price("2025-12-31", "10.01", "10.50"),
+        sample_price("2026-01-01", "11.02", "11.40"),
+        sample_price("2026-01-05", "12.03", "13.00"),
+    ]
+    weeks = summarize_prices(prices, "week")
+    assert [(summary.period_start, summary.period_end) for summary in weeks] == [
+        (date(2025, 12, 29), date(2026, 1, 4)),
+        (date(2026, 1, 5), date(2026, 1, 11)),
+    ]
+    assert weeks[0].average_close == Decimal("10.515")
+    assert weeks[0].maximum_close == Decimal("11.02")
+    assert weeks[0].maximum_high == Decimal("11.40")
+    assert weeks[0].maximum_high_date == date(2026, 1, 1)
+    months = summarize_prices(prices, "month")
+    assert [(summary.period_start, summary.trading_days) for summary in months] == [
+        (date(2025, 12, 1), 1), (date(2026, 1, 1), 2)
+    ]
+    assert months[1].average_close == Decimal("11.525")
+    assert summarize_prices(prices, "latest")[0].average_close == Decimal("12.03")
+
+
+def test_missing_high_does_not_invent_period_maximum():
+    prices = [sample_price("2026-01-02", "10", "11"), sample_price("2026-01-05", "12", None)]
+    summary = summarize_prices(prices, "all")[0]
+    assert summary.maximum_close == Decimal("12")
+    assert summary.maximum_high is None
+    assert summary.maximum_high_date is None
+    assert summarize_prices(prices, "day")[0].maximum_high == Decimal("11")
+
+
+def test_rejects_mixed_currencies_and_repeated_days():
+    first = sample_price("2026-01-02", "10", "11")
+    with pytest.raises(ValueError, match="moedas"):
+        summarize_prices([first, sample_price("2026-01-05", "12", "13", "USD")], "month")
+    with pytest.raises(ValueError, match="mais de uma cotação"):
+        summarize_prices([first, first], "month")

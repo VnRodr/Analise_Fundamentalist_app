@@ -14,7 +14,7 @@
 - Aplicação **local, para um usuário**, que preserva demonstrações financeiras e preços históricos, calcula indicadores, compara empresas e estima valuation com premissas explícitas.
 - Ferramenta educacional e analítica. Não gere recomendação automática de compra ou venda nem apresente valor estimado como preço garantido.
 - O MVP 1 contém estrutura, migração SQLite, importação manual Java de TSV, leitura Python, testes e um piloto com a DFP consolidada de 2025 da WEG, documentado em `docs/piloto-cvm-wege3.md`. O arquivo `data/sample_financials.tsv` continua sendo um exemplo fictício.
-- Siga o roadmap da especificação ao ampliar o projeto: MVP 2 (coleta Java e logs), MVP 3 (indicadores Python), MVP 4 (DCF e cenários), MVP 5 (Streamlit, comparador e watchlist), MVP 6 (atualização coordenada e backup).
+- O MVP 2 inclui coleta Java de preços históricos diários pela brapi, com logs, retries e `request_uri`, e resumo Python de fechamentos e máximas por período; veja `docs/coleta-brapi.md`. O MVP 3 calcula cinco indicadores Python a partir do piloto CVM; veja `docs/indicadores-mvp3.md`. O MVP 4 calcula três cenários DCF com premissas explícitas e sensibilidade; veja `docs/valuation-mvp4.md`. O MVP 5 oferece interface Streamlit, comparador e watchlist; veja `docs/interface-mvp5.md`. O MVP 6 (atualização coordenada e backup) ainda está no roadmap.
 - O piloto real usa uma empresa não financeira e dados oficiais. Bancos e seguradoras ficam fora do DCF tradicional do MVP.
 
 ## Fronteiras da arquitetura
@@ -22,8 +22,8 @@
 - **Java 21 + Gradle (`java-collector/`)**: clientes de fontes externas, importação de arquivos, validação estrutural, escrita dos dados observados e logs. Não calcula indicadores ou valuation.
 - No coletor Java, organize cada objeto em `modules/` com pacote próprio, como `modules/datasource/{model,repository,service}`. Use nomes de pacote em minúsculas. Repositórios concentram SQL da entidade; serviços coordenam casos de uso e transações; parsers transformam arquivos em objetos de domínio. Mantenha `.gitkeep` nas subpastas ainda sem implementação e não crie classes vazias para funcionalidades futuras.
 - **SQLite (`database/migrations/`, `data/`)**: contrato local compartilhado entre Java e Python. Uma única sequência de migrações versiona o esquema; hoje `MigrationService` no coletor as aplica.
-- **Python (`python-analyzer/`)**: lê dados observados, calcula indicadores, comparações e valuation, e grava somente resultados derivados e execuções de análise. Não chama APIs financeiras externas.
-- **Streamlit (`interface/`)**: apresenta dados, recebe parâmetros e aciona processos locais. Regras financeiras ficam no analisador Python.
+- **Python (`python-analyzer/`)**: lê dados observados, calcula indicadores, comparações e valuation, e grava resultados derivados, execuções de análise e preferências locais da watchlist. Não chama APIs financeiras externas.
+- **Streamlit (`interface/`)**: apresenta dados e recebe parâmetros. Aciona funções locais do analisador Python; regras financeiras ficam no analisador.
 - A integração é por banco SQLite e processos locais. Não introduza servidor HTTP, autenticação multiusuário, Docker ou microsserviços sem novo requisito.
 - A interface planejada é Streamlit; tarefas de banco, coleta ou análise não dependem de desenho prévio de telas.
 
@@ -45,7 +45,7 @@
 4. Execute as verificações relacionadas à mudança. Para Java: em `java-collector`, `mise exec -- gradle test`. Para Python: em `python-analyzer`, `mise exec -- python -m pytest`. Se alterar o contrato SQLite, verifique o fluxo Java → SQLite → Python com banco temporário.
 5. Entregue um resumo do que foi feito, dos testes executados e do que permaneceu sem validação. Não declare um fluxo concluído se não conseguiu executá-lo.
 
-## Interface futura
+## Interface
 
 - Ao implementar Streamlit, mostre fonte, período, moeda, unidade, fórmula e avisos de qualidade junto aos dados apresentados.
 - Trate estados de ausência de dados, atualização em andamento e erro com mensagens claras. Mantenha navegação e formulários acessíveis por teclado e com rótulos compreensíveis.

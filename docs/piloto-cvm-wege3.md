@@ -50,3 +50,6 @@ mise exec -- gradle -p java-collector test
 ```
 
 Cada TSV representa um demonstrativo e gera um registro de importação. Uma segunda carga do mesmo demonstrativo e revisão é rejeitada pela restrição de unicidade. O SHA-256 salvo em `data_sources` é o do **TSV importado**; o SHA-256 do ZIP original permanece no manifesto. O banco `data/pilot.db` é ignorado pelo Git.
+
+Depois da importação, o [analisador de indicadores](indicadores-mvp3.md) pode calcular margens, dívida líquida e fluxo de caixa livre com este mesmo banco.
+Com os indicadores calculados, a [interface Streamlit](interface-mvp5.md) permite criar cenários de [DCF](valuation-mvp4.md) com premissas e quantidade de ações informadas pelo usuário.

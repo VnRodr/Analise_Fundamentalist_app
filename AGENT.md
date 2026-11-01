@@ -13,9 +13,9 @@
 
 - Aplicação **local, para um usuário**, que preserva demonstrações financeiras e preços históricos, calcula indicadores, compara empresas e estima valuation com premissas explícitas.
 - Ferramenta educacional e analítica. Não gere recomendação automática de compra ou venda nem apresente valor estimado como preço garantido.
-- O MVP 1 já contém estrutura, migração SQLite, importação manual Java de TSV, leitura Python e testes básicos. O arquivo `data/sample_financials.tsv` usa dados fictícios.
+- O MVP 1 contém estrutura, migração SQLite, importação manual Java de TSV, leitura Python, testes e um piloto com a DFP consolidada de 2025 da WEG, documentado em `docs/piloto-cvm-wege3.md`. O arquivo `data/sample_financials.tsv` continua sendo um exemplo fictício.
 - Siga o roadmap da especificação ao ampliar o projeto: MVP 2 (coleta Java e logs), MVP 3 (indicadores Python), MVP 4 (DCF e cenários), MVP 5 (Streamlit, comparador e watchlist), MVP 6 (atualização coordenada e backup).
-- Comece com uma empresa não financeira e dados oficiais quando avançar para o piloto real. Bancos e seguradoras ficam fora do DCF tradicional do MVP.
+- O piloto real usa uma empresa não financeira e dados oficiais. Bancos e seguradoras ficam fora do DCF tradicional do MVP.
 
 ## Fronteiras da arquitetura
 

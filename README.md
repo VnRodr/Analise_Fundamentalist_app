@@ -1,6 +1,6 @@
 # Análise fundamentalista local
 
-Implementação do MVP 1 da [especificação](documentacao_analise_fundamentalista_v1.docx). O coletor Java cria o banco SQLite e importa manualmente um demonstrativo tabulado. O analisador Python consulta os dados sem alterar os registros originais. A interface Streamlit, a coleta por API, os indicadores e o valuation pertencem às etapas seguintes.
+Implementação do MVP 1 da [especificação](documentacao_analise_fundamentalista_v1.docx). O coletor Java cria o banco SQLite e importa manualmente demonstrativos tabulados. O analisador Python consulta os dados sem alterar os registros originais. Há um exemplo fictício e um [piloto com a DFP 2025 da WEG, publicada pela CVM](docs/piloto-cvm-wege3.md). A interface Streamlit, a coleta por API, os indicadores e o valuation pertencem às etapas seguintes.
 
 ## Requisitos
 
@@ -28,6 +28,8 @@ mise exec -- gradle test
 ```
 
 O segundo comando importa uma revisão uma única vez. Repeti-lo gera erro de unicidade e não altera os dados existentes.
+
+Para carregar os quatro demonstrativos reais do piloto em um banco separado, siga [o roteiro da WEG](docs/piloto-cvm-wege3.md). O banco `data/investments.db` do exemplo fictício não precisa ser alterado.
 
 No coletor Java, `modules/` agrupa os pacotes dos objetos. Cada objeto tem subpastas `model/`, `repository/` e `service/` (por exemplo, `modules/datasource/`). Os serviços de parsing e importação ficam em `modules/financialstatement/service/`; a migração, em `migration/service/`. `api/`, `config/` e `shared/` guardam código comum. As subpastas ainda sem classes têm `.gitkeep` para manter a estrutura no Git. A carga usa uma conexão compartilhada entre os repositórios para confirmar ou desfazer o demonstrativo inteiro.
 

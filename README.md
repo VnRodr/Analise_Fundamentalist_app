@@ -1,67 +1,58 @@
 # Análise fundamentalista local
 
-Implementação dos MVPs 1 a 5 da [especificação](documentacao_analise_fundamentalista_v1.docx). O Java importa demonstrativos e coleta preços pela brapi; o Python calcula estatísticas, indicadores e cenários DCF; a interface Streamlit consulta e apresenta os resultados, permite comparar empresas e manter uma watchlist. Há um exemplo fictício e um [piloto com a DFP 2025 da WEG, publicada pela CVM](docs/piloto-cvm-wege3.md).
+Aplicação local para consultar tickers da B3 disponíveis na **API OBM**. O coletor Java descobre a classe do ativo e grava cadastro, preços e, para ações, fundamentos no SQLite. O analisador Python calcula estatísticas dos preços; a interface Streamlit mostra os dados e as análises disponíveis. A [política de fonte única](docs/fonte-unica-obm.md) define o escopo e os limites atuais.
 
-## Requisitos
+## Preparar o ambiente
 
-- `mise` instalado. `mise.toml` fixa Temurin Java 21.0.13+9, Python 3.14.10 e Gradle 9.7.1; `mise.lock` registra os artefatos dessas versões.
-- Conexão à internet na primeira instalação das ferramentas e dependências.
-- O Gradle Wrapper em `java-collector/gradlew` também fixa Gradle 9.7.1.
-
-No diretório raiz, prepare o ambiente:
+Na raiz do projeto, com `mise` instalado:
 
 ```bash
 mise install --locked java python gradle
 mise exec -- python -m pip install -e './python-analyzer[dev,ui]'
 ```
 
-O `mise` cria e ativa `.venv` automaticamente para os comandos `mise exec`. A instalação explicita as três ferramentas do projeto para não incluir ferramentas pessoais declaradas no `mise` global. Veja [como as versões foram fixadas](docs/configuracao-mise.md).
+O [mise.toml](mise.toml) e o `mise.lock` fixam Java, Python e Gradle. A primeira instalação exige internet. A chave da OBM deve estar em `OBM_API_KEY`; você pode guardá-la em `.env` local, ignorado pelo Git, com permissão `600`. O arquivo deve conter `OBM_API_KEY=<sua-chave>`. Nunca passe a chave como argumento do coletor.
 
-## Executar o exemplo
+## Criar o banco e coletar um ticker
 
-O arquivo `data/sample_financials.tsv` contém **dados fictícios**, apenas para verificar a carga. No diretório `java-collector`:
+Os comandos abaixo são executados na raiz do projeto. Substitua `WEGE3` por qualquer **ação, BDR, FII ou ETF** listado pela OBM e ajuste as datas. O ticker não precisa estar previamente cadastrado.
 
 ```bash
-mise exec -- gradle run --args="init-db ../data/investments.db ../database/migrations"
-mise exec -- gradle run --args="import-tsv ../data/investments.db ../data/sample_financials.tsv"
-mise exec -- gradle test
+mise exec -- gradle -p java-collector run --args="init-db ../data/obm.db ../database/migrations"
+set -a
+. ./.env
+set +a
+mise exec -- gradle -p java-collector run --args="collect-prices ../data/obm.db WEGE3 2021-01-01 2026-11-30"
 ```
 
-O segundo comando importa uma revisão uma única vez. Repeti-lo gera erro de unicidade e não altera os dados existentes.
-
-Para carregar os quatro demonstrativos reais do piloto em um banco separado, siga [o roteiro da WEG](docs/piloto-cvm-wege3.md). O banco `data/investments.db` do exemplo fictício não precisa ser alterado.
-
-## Coletar preços pela API
-
-O [roteiro da brapi](docs/coleta-brapi.md) mostra como consultar preços diários de um ticker B3 já cadastrado, calcular médias e máximas no Python e verificar os logs. O token é lido da variável de ambiente `BRAPI_TOKEN`; a requisição não o coloca na URL nem no SQLite. Antes de coletar ou analisar preços em um banco antigo, aplique as migrações com `init-db`.
-
-No coletor Java, `modules/` agrupa os pacotes dos objetos. Cada objeto tem subpastas `model/`, `repository/` e `service/` (por exemplo, `modules/datasource/`). Os serviços de parsing e importação ficam em `modules/financialstatement/service/`; a migração, em `migration/service/`. `api/`, `config/` e `shared/` guardam código comum. As subpastas ainda sem classes têm `.gitkeep` para manter a estrutura no Git. A carga usa uma conexão compartilhada entre os repositórios para confirmar ou desfazer o demonstrativo inteiro.
-
-No diretório `python-analyzer`:
+O coletor consulta `/v1/search`, confirma o cadastro exato na rota da classe e percorre as páginas de `/prices`. Para ações, há também o comando:
 
 ```bash
-mise exec -- python -m analyzer.database ../data/investments.db DEMO3 EXEMPLO
-mise exec -- python -m pytest
+mise exec -- gradle -p java-collector run --args="collect-fundamentals ../data/obm.db WEGE3"
 ```
 
-Para calcular cinco indicadores com o piloto real já importado, veja o [roteiro do MVP 3](docs/indicadores-mvp3.md). O comando é `mise exec -- python -m analyzer.calculations ../data/pilot.db WEGE3 --period-end 2025-12-31`, executado dentro de `python-analyzer/`.
+Fundamentos da OBM são armazenados com período, origem primária, checksum e data de coleta. Eles **não são apresentados como cálculos próprios do projeto**. A coleta e seus erros ficam em `import_logs`. Consulte detalhes de paginação, bases dos preços e limites no [roteiro da OBM](docs/coleta-obm.md).
 
-## Valuation e interface
-
-O [DCF do MVP 4](docs/valuation-mvp4.md) usa premissas editáveis de receita, margem, impostos, reinvestimento, WACC, crescimento terminal e ações diluídas. Os três cenários, projeções e matriz de sensibilidade ficam registrados no SQLite. Calcule os indicadores para a DRE antes do DCF; o modelo usa a dívida líquida dessa execução.
-
-Para abrir o [MVP 5](docs/interface-mvp5.md) na raiz do projeto, após importar o piloto e aplicar as migrações:
+## Ler os dados
 
 ```bash
+sqlite3 -header -column data/obm.db \
+  "SELECT price_date, close, adjusted_close, high FROM market_prices ORDER BY price_date DESC LIMIT 10;"
+sqlite3 -header -column data/obm.db \
+  "SELECT metric_code, fiscal_period, value FROM obm_fundamentals ORDER BY fiscal_period DESC LIMIT 20;"
 mise exec -- streamlit run interface/app.py --server.address 127.0.0.1
 ```
 
-A interface oferece histórico financeiro, preços, indicadores, valuation, comparação, watchlist e logs. O banco padrão é `data/pilot.db` e pode ser trocado na barra lateral. A atualização coordenada e o backup são parte do MVP 6.
+O banco padrão da interface é `data/obm.db`. Para resumir preços no terminal, execute em `python-analyzer/`:
 
-## Formato da carga manual
+```bash
+mise exec -- python -m analyzer.analytics ../data/obm.db WEGE3 --period month
+```
 
-Um arquivo TSV UTF-8 contém o cabeçalho do exemplo, seguido de uma linha por conta. Todas as linhas devem descrever a mesma empresa, período, publicação, revisão e fonte. `amount` usa ponto decimal, pode ser negativo e fica vazio quando o valor não foi informado. `unit` e `currency` são explícitos. Valores numéricos são armazenados como texto decimal para preservar precisão; `NULL` representa ausência e não zero.
+## Limites atuais
 
-Para dados reais, usar o documento publicado como `source_uri` e conferir período, escopo (individual ou consolidado), moeda, unidade e retificações. Cada republicação exige uma revisão distinta. A importação é transacional: erro em qualquer linha cancela a carga inteira. A migração é aplicada com `init-db` antes da importação e sua soma SHA-256 fica registrada em `schema_migrations`.
+- O histórico disponível varia por ticker. Um período solicitado pode ter dias sem negociação; o aplicativo não cria preços artificiais.
+- A OBM oferece demonstrativos e indicadores para ações. Em WEGE3/2025, a rota de demonstrativos retornou metadados, porém **nenhuma linha contábil**. Por isso os cinco indicadores locais e o DCF permanecem indisponíveis para esse período em um banco novo; a interface mostra os fundamentos publicados pela OBM separadamente. Não há fallback para arquivos ou outra API.
+- A lógica de cálculo local e o esquema de demonstrativos foram mantidos para quando a OBM fornecer contas verificáveis. O antigo comando de importação de TSV/CSV e seus dados de exemplo foram removidos.
 
-Os bancos locais em `data/*.db` e seus arquivos WAL ficam fora do Git. Credenciais locais também ficam fora do repositório.
+Veja o [estado do projeto](docs/estado-do-projeto.md) antes de iniciar uma nova etapa. Os bancos em `data/*.db` são locais e ignorados pelo Git.

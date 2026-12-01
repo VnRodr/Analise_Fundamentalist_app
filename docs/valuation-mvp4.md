@@ -1,8 +1,10 @@
 # DCF e cenários (MVP 4)
 
-O módulo Python `analyzer.valuation` calcula um DCF de firma com FCFF projetado a partir da receita. A fórmula-base segue a [especificação do projeto](../documentacao_analise_fundamentalista_v1.docx). O modelo usa a receita `DRE.3.01` e a dívida líquida do último cálculo de indicadores para a **mesma DRE**. A cotação de fechamento mais recente até a data de referência é opcional e serve apenas para calcular a margem de segurança.
+O módulo Python `analyzer.valuation` calcula um DCF de firma com FCFF projetado a partir da receita. A fórmula-base segue a [especificação do projeto](../documentacao_analise_fundamentalista_v1.docx). O modelo usa a receita `DRE.3.01` e a dívida líquida do último cálculo de indicadores para a **mesma DRE**. As contas e a cotação precisam ter origem OBM. A cotação de fechamento mais recente até a data de referência é opcional e serve apenas para calcular a margem de segurança.
 
-Para cada cenário (`conservative`, `base`, `optimistic`), o usuário informa todas as taxas: crescimento anual da receita, margem EBIT, imposto, depreciação, CAPEX, investimento em capital de giro, WACC e crescimento terminal. Também informa anos de projeção, ações diluídas **em quantidade absoluta** e a fonte dessa quantidade. Nenhuma taxa financeira ou quantidade de ações é preenchida automaticamente.
+**Disponibilidade atual:** a OBM retornou `lines: []` para WEGE3/2025 e o coletor ainda não grava demonstrativos dessa rota. Num banco novo criado somente com OBM, este DCF permanece indisponível até que linhas contábeis verificáveis sejam importadas da própria API. O formulário não deve ser preenchido com receitas ou dívida de outra origem.
+
+Para cada cenário (`conservative`, `base`, `optimistic`), o usuário informa todas as taxas: crescimento anual da receita, margem EBIT, imposto, depreciação, CAPEX, investimento em capital de giro, WACC e crescimento terminal. Também informa anos de projeção, ações diluídas **em quantidade absoluta** e a URI OBM que forneceu essa quantidade. Nenhuma taxa financeira ou quantidade de ações é preenchida automaticamente.
 
 ## Fórmulas adotadas
 

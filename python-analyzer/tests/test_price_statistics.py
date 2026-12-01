@@ -15,7 +15,7 @@ MIGRATIONS = Path(__file__).resolve().parents[2] / "database/migrations"
 def sample_price(day: str, close: str, high: str | None, currency: str = "BRL") -> MarketPrice:
     return MarketPrice(date.fromisoformat(day), Decimal(close), None,
                        Decimal(high) if high is not None else None,
-                       currency, "https://brapi.dev/sample", "2026-01-01T00:00:00Z")
+                       currency, "https://api.obm.com.br/v1/equities/WEGE3/prices", "2026-01-01T00:00:00Z")
 
 
 def test_reader_chooses_newest_snapshot_per_day_and_preserves_decimals(tmp_path):
@@ -28,10 +28,10 @@ def test_reader_chooses_newest_snapshot_per_day_and_preserves_decimals(tmp_path)
             "INSERT INTO companies(ticker, market, name, sector, currency) VALUES ('WEGE3', 'B3', 'WEG', 'Industrial', 'BRL')"
         )
         connection.executemany(
-            "INSERT INTO data_sources(provider, source_uri, collected_at, checksum) VALUES ('brapi', ?, ?, ?)",
+            "INSERT INTO data_sources(provider, source_uri, collected_at, checksum) VALUES ('obm', ?, ?, ?)",
             [
-                ("https://brapi.dev/old", "2026-01-05T12:00:00Z", "old"),
-                ("https://brapi.dev/new", "2026-01-05T12:00:00.100Z", "new"),
+                ("https://api.obm.com.br/v1/equities/WEGE3/prices?page=1", "2026-01-05T12:00:00Z", "old"),
+                ("https://api.obm.com.br/v1/equities/WEGE3/prices?page=2", "2026-01-05T12:00:00.100Z", "new"),
             ],
         )
         connection.executemany(
@@ -48,7 +48,7 @@ def test_reader_chooses_newest_snapshot_per_day_and_preserves_decimals(tmp_path)
     assert len(prices) == 2
     assert prices[0].close == Decimal("11.001")
     assert prices[0].high == Decimal("11.500")
-    assert prices[0].source_uri == "https://brapi.dev/new"
+    assert prices[0].source_uri == "https://api.obm.com.br/v1/equities/WEGE3/prices?page=2"
     assert prices[1].high is None
     assert list_market_prices(database, "WEGE3", "B3", end=date(2026, 1, 2)) == prices[:1]
     with pytest.raises(ValueError, match="data inicial"):

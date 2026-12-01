@@ -29,7 +29,8 @@ def load_observed_inputs(
            FROM financial_periods AS p JOIN companies AS c ON c.id = p.company_id
            JOIN financial_items AS i ON i.period_id = p.id AND i.account_code = '3.01'
            JOIN data_sources AS s ON s.id = i.source_id
-           WHERE p.id = ? AND p.statement_type = 'DRE' AND c.ticker = ? AND c.market = ?""",
+           WHERE p.id = ? AND p.statement_type = 'DRE' AND c.ticker = ? AND c.market = ?
+             AND s.provider = 'obm' AND c.asset_type = 'equities'""",
         (period_id, ticker, market),
     ).fetchone()
     if row is None or row["revenue"] is None:
@@ -58,6 +59,7 @@ def load_observed_inputs(
                   s.checksum, s.collected_at
            FROM market_prices AS p JOIN data_sources AS s ON s.id = p.source_id
            WHERE p.company_id = ? AND p.price_date <= ? AND p.currency = ?
+             AND s.provider = 'obm'
            ORDER BY p.price_date DESC, julianday(s.collected_at) DESC, s.id DESC, p.id DESC
            LIMIT 1""",
         (row["company_id"], as_of_date, row["currency"]),

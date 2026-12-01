@@ -5,15 +5,15 @@ import java.nio.file.Path;
 import java.time.LocalDate;
 
 import app.analise.fundamentalista.collector.migration.service.MigrationService;
-import app.analise.fundamentalista.collector.modules.datasource.service.BrapiHistoricalClient;
-import app.analise.fundamentalista.collector.modules.financialstatement.service.ManualImportService;
+import app.analise.fundamentalista.collector.modules.datasource.service.ObmHistoricalClient;
 import app.analise.fundamentalista.collector.modules.marketprice.service.MarketPriceCollectionService;
+import app.analise.fundamentalista.collector.modules.obmfundamental.service.ObmFundamentalCollectionService;
 
 public final class CollectorCli {
     private CollectorCli() {}
 
     public static void main(String[] args) throws Exception {
-        if (args.length < 3 || (args.length != 3 && !"collect-prices".equals(args[0]))) {
+        if (args.length < 3) {
             usage();
             System.exit(2);
         }
@@ -27,24 +27,26 @@ public final class CollectorCli {
                 int count = new MigrationService().apply(database, Path.of(args[2]));
                 System.out.println("Banco pronto; migrações novas aplicadas: " + count);
             }
-            case "import-tsv" -> {
-                if (args.length != 3) {
-                    usage();
-                    System.exit(2);
-                }
-                int count = new ManualImportService().importTsv(database, Path.of(args[2]));
-                System.out.println("Lançamentos importados: " + count);
-            }
             case "collect-prices" -> {
                 if (args.length != 5) {
                     usage();
                     System.exit(2);
                 }
-                BrapiHistoricalClient client = new BrapiHistoricalClient(
-                        URI.create("https://brapi.dev"), System.getenv("BRAPI_TOKEN"));
+                ObmHistoricalClient client = new ObmHistoricalClient(
+                        URI.create("https://api.obm.com.br"), System.getenv("OBM_API_KEY"));
                 int count = new MarketPriceCollectionService(client).collect(
                         database, args[2], LocalDate.parse(args[3]), LocalDate.parse(args[4]));
                 System.out.println("Preços importados: " + count);
+            }
+            case "collect-fundamentals" -> {
+                if (args.length != 3) {
+                    usage();
+                    System.exit(2);
+                }
+                ObmHistoricalClient client = new ObmHistoricalClient(
+                        URI.create("https://api.obm.com.br"), System.getenv("OBM_API_KEY"));
+                int count = new ObmFundamentalCollectionService(client).collect(database, args[2]);
+                System.out.println("Fundamentos OBM importados: " + count);
             }
             default -> {
                 usage();
@@ -55,7 +57,7 @@ public final class CollectorCli {
 
     private static void usage() {
         System.err.println("Uso: init-db <banco.db> <diretório-migrações> | "
-                + "import-tsv <banco.db> <arquivo.tsv> | "
-                + "collect-prices <banco.db> <ticker> <data-inicial> <data-final>");
+                + "collect-prices <banco.db> <ticker> <data-inicial> <data-final> | "
+                + "collect-fundamentals <banco.db> <ticker>");
     }
 }

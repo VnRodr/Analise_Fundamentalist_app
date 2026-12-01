@@ -1,4 +1,4 @@
-"""Executa e registra indicadores para uma publicação da CVM."""
+"""Executa e registra indicadores para demonstrativos obtidos pela OBM."""
 
 import sqlite3
 from dataclasses import dataclass

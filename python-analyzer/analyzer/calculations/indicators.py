@@ -1,10 +1,10 @@
-"""Fórmulas iniciais para demonstrativos CVM consolidados."""
+"""Fórmulas iniciais para demonstrativos consolidados obtidos pela OBM."""
 
 from dataclasses import dataclass
 from decimal import Decimal
 
 FORMULA_VERSION = "1.0"
-MODEL_VERSION = "cvm-indicators-v1"
+MODEL_VERSION = "obm-statement-indicators-v1"
 
 INPUT_CODES = {
     "DRE": ("3.01", "3.03", "3.05", "3.11"),

@@ -58,7 +58,8 @@ def list_periods(database: Path, ticker: str, market: str) -> list[FinancialPeri
                       p.statement_type, p.scope, p.published_at, p.revision
                FROM financial_periods AS p
                JOIN companies AS c ON c.id = p.company_id
-               WHERE c.ticker = ? AND c.market = ?
+               JOIN data_sources AS s ON s.id = p.source_id
+               WHERE c.ticker = ? AND c.market = ? AND s.provider = 'obm'
                ORDER BY p.period_end DESC, p.published_at DESC, p.revision DESC""",
             (ticker, market),
         ).fetchall()
@@ -79,7 +80,7 @@ def items_for_period(database: Path, period_id: int) -> list[FinancialItem]:
                       i.currency, s.source_uri
                FROM financial_items AS i
                JOIN data_sources AS s ON s.id = i.source_id
-               WHERE i.period_id = ?
+               WHERE i.period_id = ? AND s.provider = 'obm'
                ORDER BY i.account_code""",
             (period_id,),
         ).fetchall()
@@ -115,7 +116,7 @@ def list_market_prices(
                    FROM market_prices AS p
                    JOIN companies AS c ON c.id = p.company_id
                    JOIN data_sources AS s ON s.id = p.source_id
-                   WHERE c.ticker = ? AND c.market = ?
+                   WHERE c.ticker = ? AND c.market = ? AND s.provider = 'obm'
                      AND (? IS NULL OR p.price_date >= ?)
                      AND (? IS NULL OR p.price_date <= ?)
                )

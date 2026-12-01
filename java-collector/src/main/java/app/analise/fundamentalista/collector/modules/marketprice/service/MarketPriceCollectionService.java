@@ -1,10 +1,13 @@
 package app.analise.fundamentalista.collector.modules.marketprice.service;
 
 import app.analise.fundamentalista.collector.config.SqliteConnection;
+import app.analise.fundamentalista.collector.modules.company.model.AssetType;
+import app.analise.fundamentalista.collector.modules.company.model.Company;
 import app.analise.fundamentalista.collector.modules.company.repository.CompanyRepository;
+import app.analise.fundamentalista.collector.modules.company.service.ObmCompanyParser;
 import app.analise.fundamentalista.collector.modules.datasource.model.DataSource;
 import app.analise.fundamentalista.collector.modules.datasource.repository.DataSourceRepository;
-import app.analise.fundamentalista.collector.modules.datasource.service.BrapiHistoricalClient;
+import app.analise.fundamentalista.collector.modules.datasource.service.ObmHistoricalClient;
 import app.analise.fundamentalista.collector.modules.importlog.model.ImportLog;
 import app.analise.fundamentalista.collector.modules.importlog.repository.ImportLogRepository;
 import app.analise.fundamentalista.collector.modules.marketprice.model.MarketPrice;
@@ -18,13 +21,17 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 public final class MarketPriceCollectionService {
-    private final BrapiHistoricalClient client;
-    private final BrapiPriceParser parser = new BrapiPriceParser();
+    private final ObmHistoricalClient client;
+    private final ObmPriceParser parser = new ObmPriceParser();
+    private final ObmCompanyParser companyParser = new ObmCompanyParser();
 
-    public MarketPriceCollectionService(BrapiHistoricalClient client) {
+    public MarketPriceCollectionService(ObmHistoricalClient client) {
         this.client = client;
     }
 
@@ -33,24 +40,65 @@ public final class MarketPriceCollectionService {
         if (!ticker.matches("[A-Z0-9]{4,12}") || start.isAfter(end)) {
             throw new IllegalArgumentException("Ticker ou intervalo de datas inválido");
         }
-        URI uri = client.requestUri(ticker, start, end);
+        URI uri = client.searchUri(ticker);
         Instant startedAt = Instant.now();
-        long companyId;
-        try (Connection connection = SqliteConnection.open(database)) {
-            companyId = new CompanyRepository(connection).findExistingB3Company(ticker);
-        }
         try {
-            byte[] response = client.fetch(uri);
-            List<MarketPrice> prices = parser.parse(response, ticker, start, end);
-            DataSource source = new DataSource("brapi", uri.toString(), Instant.now(),
-                    Checksum.sha256(response), null);
+            byte[] searchResponse = client.fetch(uri);
+            AssetType type = companyParser.parseSearch(searchResponse, ticker);
+            uri = client.detailUri(ticker, type);
+            byte[] detailResponse = client.fetch(uri);
+            Company company = companyParser.parseDetail(detailResponse, ticker, type);
+            URI detailUri = uri;
+            List<PageResponse> pages = new ArrayList<>();
+            Set<LocalDate> dates = new HashSet<>();
+            int total = -1;
+            for (int page = 1; total < 0 || page <= Math.max(1,
+                    (total + ObmHistoricalClient.PAGE_SIZE - 1) / ObmHistoricalClient.PAGE_SIZE); page++) {
+                uri = client.requestUri(ticker, type, start, end, page);
+                byte[] response = client.fetch(uri);
+                ObmPriceParser.Page parsed = parser.parse(response, start, end, page,
+                        ObmHistoricalClient.PAGE_SIZE);
+                if (total < 0) {
+                    total = parsed.total();
+                    if (total > 100_000) {
+                        throw new IllegalArgumentException("Histórico da OBM excede o limite de segurança");
+                    }
+                } else if (total != parsed.total()) {
+                    throw new IllegalArgumentException("Paginação da OBM mudou durante a coleta");
+                }
+                for (MarketPrice price : parsed.prices()) {
+                    if (!dates.add(price.date())) {
+                        throw new IllegalArgumentException("Data duplicada entre páginas da OBM");
+                    }
+                }
+                pages.add(new PageResponse(uri, response, parsed.prices()));
+            }
+            if (dates.size() != total) {
+                throw new IllegalArgumentException("Histórico da OBM incompleto: " + dates.size()
+                        + " de " + total + " pregões");
+            }
             try (Connection connection = SqliteConnection.open(database)) {
                 connection.setAutoCommit(false);
                 try {
-                    long sourceId = new DataSourceRepository(connection).findOrCreate(source);
-                    int inserted = new MarketPriceRepository(connection).insertAll(companyId, sourceId, prices);
+                    int inserted = 0;
+                    DataSourceRepository sources = new DataSourceRepository(connection);
+                    MarketPriceRepository prices = new MarketPriceRepository(connection);
+                    long detailSourceId = sources.findOrCreate(new DataSource("obm",
+                            detailUri.toString(), Instant.now(), Checksum.sha256(detailResponse), null));
+                    long companyId = new CompanyRepository(connection).findOrCreate(company, detailSourceId);
+                    Long firstSourceId = null;
+                    for (PageResponse page : pages) {
+                        DataSource source = new DataSource("obm", page.uri().toString(), Instant.now(),
+                                Checksum.sha256(page.body()), null);
+                        long sourceId = sources.findOrCreate(source);
+                        if (firstSourceId == null) {
+                            firstSourceId = sourceId;
+                        }
+                        inserted += prices.insertAll(companyId, sourceId, page.prices());
+                    }
                     new ImportLogRepository(connection).insert(
-                            ImportLog.success(startedAt, inserted), sourceId, uri.toString());
+                            ImportLog.success(startedAt, inserted), firstSourceId,
+                            pages.get(0).uri().toString());
                     connection.commit();
                     return inserted;
                 } catch (SQLException | RuntimeException error) {
@@ -75,4 +123,6 @@ public final class MarketPriceCollectionService {
             throw error;
         }
     }
+
+    private record PageResponse(URI uri, byte[] body, List<MarketPrice> prices) {}
 }

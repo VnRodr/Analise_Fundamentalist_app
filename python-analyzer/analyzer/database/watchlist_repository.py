@@ -21,6 +21,7 @@ def list_watchlist(database: Path) -> list[dict]:
         return [dict(row) for row in connection.execute(
             """SELECT w.company_id, c.ticker, c.market, c.name, w.created_at, w.note
                FROM watchlist AS w JOIN companies AS c ON c.id = w.company_id
+               JOIN data_sources AS s ON s.id = c.source_id AND s.provider = 'obm'
                ORDER BY c.ticker, c.market"""
         )]
 

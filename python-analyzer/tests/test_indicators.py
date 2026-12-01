@@ -26,7 +26,7 @@ def sample_database(tmp_path, include_indicator_migration=True):
         )
         connection.execute(
             "INSERT INTO data_sources(provider, source_uri, collected_at, checksum) "
-            "VALUES ('CVM', 'https://dados.cvm.gov.br/test', '2026-02-25T00:00:00Z', 'test')"
+            "VALUES ('obm', 'https://api.obm.com.br/v1/equities/TEST3/statements', '2026-02-25T00:00:00Z', 'test')"
         )
         connection.executemany(
             """INSERT INTO financial_periods(company_id, period_start, period_end,
@@ -87,7 +87,7 @@ def test_calculates_five_indicators_and_persists_reproducible_inputs(tmp_path):
             "SELECT input_snapshot FROM analysis_runs WHERE id = ?", (outcome.run_id,)
         ).fetchone()[0])
         assert snapshot["statements"]["DRE"]["accounts"]["3.01"]["amount"] == "1000.00"
-        assert snapshot["statements"]["DRE"]["source_uri"] == "https://dados.cvm.gov.br/test"
+        assert snapshot["statements"]["DRE"]["source_uri"] == "https://api.obm.com.br/v1/equities/TEST3/statements"
         assert snapshot["statements"]["DRE"]["source_checksum"] == "test"
         assert connection.execute("SELECT COUNT(*) FROM financial_items").fetchone()[0] == 10
 
@@ -151,7 +151,7 @@ def test_does_not_mix_statements_from_different_source_documents(tmp_path):
     with sqlite3.connect(database) as connection:
         connection.execute(
             "INSERT INTO data_sources(provider, source_uri, collected_at, checksum) "
-            "VALUES ('CVM', 'https://dados.cvm.gov.br/other', '2026-02-25T00:00:00Z', 'other')"
+            "VALUES ('obm', 'https://api.obm.com.br/v1/equities/TEST3/statements?version=other', '2026-02-25T00:00:00Z', 'other')"
         )
         connection.execute("UPDATE financial_periods SET source_id = 2 WHERE statement_type = 'BPP'")
     results = {result.code: result for result in run_indicators(database, "TEST3").results}

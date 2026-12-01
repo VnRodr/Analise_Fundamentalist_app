@@ -11,7 +11,8 @@ from analyzer.analytics.price_statistics import summarize_prices
 from analyzer.calculations.service import run_indicators
 from analyzer.database.dashboard import (
     analysis_snapshot, compare_indicators, import_logs, indicator_runs,
-    indicators_for_run, list_companies, list_items, list_periods, overview,
+    indicators_for_run, list_companies, list_items, list_obm_fundamentals,
+    list_periods, overview,
     valuation_runs, valuations_for_run,
 )
 from analyzer.database.reader import list_market_prices
@@ -24,7 +25,7 @@ from analyzer.valuation.service import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_DATABASE = ROOT / "data" / "pilot.db"
+DEFAULT_DATABASE = ROOT / "data" / "obm.db"
 SCENARIO_LABELS = {
     "conservative": "Conservador",
     "base": "Base",
@@ -71,7 +72,7 @@ def _money(value: str | Decimal | None, unit: str | None = None) -> str:
 def _company_selector(database: Path, key: str) -> dict | None:
     companies = list_companies(database)
     if not companies:
-        st.info("Nenhuma empresa cadastrada. Importe os demonstrativos pelo coletor Java.")
+        st.info("Nenhum ativo OBM cadastrado. Use o coletor Java com um ticker B3.")
         return None
     by_id = {company["id"]: company for company in companies}
     selected = st.selectbox("Empresa", list(by_id),
@@ -90,7 +91,7 @@ def _schema_ready(database: Path) -> bool:
     try:
         with sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True) as connection:
             row = connection.execute(
-                "SELECT 1 FROM schema_migrations WHERE version = 'V005__valuation_results.sql'"
+                "SELECT 1 FROM schema_migrations WHERE version = 'V007__obm_fundamentals.sql'"
             ).fetchone()
             return row is not None
     except sqlite3.Error:
@@ -101,7 +102,7 @@ def show_overview(database: Path) -> None:
     st.header("Visão geral")
     summary = overview(database)
     first, second, third = st.columns(3)
-    first.metric("Empresas", summary["companies"])
+    first.metric("Ativos", summary["companies"])
     second.metric("Demonstrativos", summary["periods"])
     third.metric("Pregões com cotação", summary["prices"])
     if summary["last_import"]:
@@ -109,22 +110,23 @@ def show_overview(database: Path) -> None:
         st.caption(f"Última importação: {last['status']} · {last['finished_at'] or 'em andamento'}")
         if last["error_message"]:
             st.warning(last["error_message"])
-    st.subheader("Empresas acompanhadas")
+    st.subheader("Ativos acompanhados")
     watched = list_watchlist(database)
     if watched:
         st.dataframe(watched, hide_index=True)
     else:
-        st.info("A watchlist está vazia. Adicione empresas na seção Watchlist.")
+        st.info("A watchlist está vazia. Adicione ativos na seção Watchlist.")
     st.caption("Dados observados, indicadores e estimativas são apresentados separadamente. "
                "A aplicação é educacional e não produz recomendação de investimento.")
 
 
 def show_companies(database: Path) -> None:
-    st.header("Empresas e histórico financeiro")
+    st.header("Ativos e histórico financeiro")
     company = _company_selector(database, "company_history")
     if company is None:
         return
-    st.caption(f"Setor: {company['sector']} · Moeda: {company['currency']}")
+    st.caption(f"Classe: {company['asset_type']} · Setor: {company['sector'] or 'Não informado'} "
+               f"· Moeda: {company['currency']}")
     periods = list_periods(database, company["id"])
     if periods:
         selected = st.selectbox("Demonstrativo e revisão", periods,
@@ -140,12 +142,12 @@ def show_companies(database: Path) -> None:
             for item in items
         ], hide_index=True)
     else:
-        st.info("Esta empresa ainda não possui demonstrativos importados.")
+        st.info("A OBM ainda não forneceu demonstrativos com contas para este ativo.")
 
     st.subheader("Preços diários")
     prices = list_market_prices(database, company["ticker"], company["market"])
     if not prices:
-        st.info("Sem preços históricos. Use o coletor Java para consultar a brapi.")
+        st.info("Sem preços históricos. Use o coletor Java para consultar a OBM.")
         return
     latest = prices[-1]
     st.metric("Último fechamento armazenado", _money(latest.close, latest.currency),
@@ -195,6 +197,22 @@ def show_indicators(database: Path) -> None:
     company = _company_selector(database, "company_indicators")
     if company is None:
         return
+    if company["asset_type"] != "equities":
+        st.info("Os fundamentos de companhias são disponibilizados somente para ações.")
+        return
+    obm_rows = list_obm_fundamentals(database, company["id"])
+    st.subheader("Fundamentos informados pela OBM")
+    if obm_rows:
+        st.dataframe([
+            {"Métrica": row["metric_code"], "Período": row["fiscal_period"],
+             "Valor": row["value"] if row["value"] is not None else "Ausente",
+             "Origem primária": row["upstream_source_code"],
+             "Referência": row["reference_date"], "Fonte": row["source_uri"]}
+            for row in obm_rows
+        ], hide_index=True)
+    else:
+        st.info("Sem fundamentos OBM coletados para esta ação.")
+    st.subheader("Indicadores calculados localmente")
     dres = [period for period in list_periods(database, company["id"])
             if period["statement_type"] == "DRE"]
     if dres:
@@ -208,7 +226,7 @@ def show_indicators(database: Path) -> None:
             except (ValueError, OSError, sqlite3.Error) as error:
                 st.error(str(error))
     else:
-        st.info("Importe uma DRE para calcular indicadores.")
+        st.info("A OBM ainda não forneceu uma DRE com contas para cálculo local.")
 
     runs = indicator_runs(database, company["id"])
     if not runs:
@@ -345,10 +363,13 @@ def show_valuation(database: Path) -> None:
     company = _company_selector(database, "company_valuation")
     if company is None:
         return
+    if company["asset_type"] != "equities":
+        st.info("Este DCF foi definido para empresas não financeiras, não para esta classe de ativo.")
+        return
     dres = [period for period in list_periods(database, company["id"])
             if period["statement_type"] == "DRE"]
     if not dres:
-        st.info("Importe uma DRE antes de criar cenários de valuation.")
+        st.info("O DCF exige uma DRE com contas obtidas pela OBM.")
         _valuation_history(database, company)
         return
     period = st.selectbox("DRE-base", dres, format_func=_period_label, key="valuation_period")
@@ -385,8 +406,8 @@ def show_valuation(database: Path) -> None:
             "As taxas são percentuais; 10 significa 10%. Nenhuma premissa financeira é preenchida automaticamente.")
     with st.form("valuation_form"):
         shares_text = st.text_input("Ações diluídas (quantidade absoluta, sem separador de milhar)")
-        shares_source = st.text_input("Fonte da quantidade de ações diluídas",
-                                      help="Ex.: informe o documento de RI ou CVM consultado.")
+        shares_source = st.text_input("URI OBM da quantidade de ações diluídas",
+                                      help="Informe a URL da resposta OBM que forneceu a quantidade.")
         years = st.number_input("Anos de projeção", min_value=1, max_value=10, value=5, step=1)
         raw = {name: _scenario_form(name) for name in SCENARIO_LABELS}
         submitted = st.form_submit_button("Calcular e registrar os cenários")
@@ -410,10 +431,11 @@ def show_valuation(database: Path) -> None:
 
 def show_comparison(database: Path) -> None:
     st.header("Comparador de empresas")
-    companies = list_companies(database)
+    companies = [company for company in list_companies(database)
+                 if company["asset_type"] == "equities" and company["sector"]]
     sectors = sorted({company["sector"] for company in companies})
     if not sectors:
-        st.info("Cadastre empresas para comparar.")
+        st.info("Colete ações com setor informado pela OBM para comparar.")
         return
     sector = st.selectbox("Setor", sectors)
     matching = {company["id"]: company for company in companies if company["sector"] == sector}
@@ -501,16 +523,15 @@ def main() -> None:
     database_text = st.sidebar.text_input("Caminho do SQLite", value=str(DEFAULT_DATABASE))
     database = Path(database_text).expanduser()
     if not database.is_file():
-        st.info("Selecione um banco SQLite existente. Para criar o piloto, siga o README e "
-                "importe os quatro demonstrativos da WEG.")
+        st.info("Crie o banco com `init-db` e colete um ticker B3 pela OBM. Veja o README.")
         return
     if not _schema_ready(database):
-        st.warning("O banco precisa das migrações até V005. Execute `init-db` no coletor Java "
+        st.warning("O banco precisa das migrações até V007. Execute `init-db` no coletor Java "
                    "com este banco e o diretório `database/migrations`.")
         return
     pages = {
         "Visão geral": show_overview,
-        "Empresas": show_companies,
+        "Ativos": show_companies,
         "Indicadores": show_indicators,
         "Valuation": show_valuation,
         "Comparador": show_comparison,

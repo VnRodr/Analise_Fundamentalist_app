@@ -14,14 +14,20 @@ public final class CompanyRepository {
         this.connection = connection;
     }
 
-    public long findOrCreate(Company company) throws SQLException {
+    public long findOrCreate(Company company, long sourceId) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
-                "INSERT INTO companies(ticker, market, name, sector, currency) VALUES (?, ?, ?, ?, ?) ON CONFLICT(ticker, market) DO NOTHING")) {
+                "INSERT INTO companies(ticker, market, name, sector, currency, asset_type, source_id) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                        + "ON CONFLICT(ticker, market) DO UPDATE SET name = excluded.name, "
+                        + "sector = excluded.sector, asset_type = excluded.asset_type, "
+                        + "source_id = excluded.source_id WHERE companies.currency = excluded.currency")) {
             statement.setString(1, company.ticker());
             statement.setString(2, company.market());
             statement.setString(3, company.name());
             statement.setString(4, company.sector());
             statement.setString(5, company.currency());
+            statement.setString(6, company.assetType().path());
+            statement.setLong(7, sourceId);
             statement.executeUpdate();
         }
         try (PreparedStatement statement = connection.prepareStatement(
@@ -37,16 +43,16 @@ public final class CompanyRepository {
         }
     }
 
-    public long findExistingB3Company(String ticker) throws SQLException {
+    public long findExistingObmEquity(String ticker) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT id, currency FROM companies WHERE ticker = ? AND market = 'B3'")) {
+                "SELECT c.id, c.asset_type FROM companies c "
+                        + "JOIN data_sources s ON s.id = c.source_id AND s.provider = 'obm' "
+                        + "WHERE c.ticker = ? AND c.market = 'B3'")) {
             statement.setString(1, ticker);
             try (ResultSet result = statement.executeQuery()) {
-                if (!result.next()) {
-                    throw new IllegalArgumentException("Empresa B3 não cadastrada: " + ticker);
-                }
-                if (!"BRL".equals(result.getString("currency"))) {
-                    throw new IllegalArgumentException("Empresa B3 com moeda diferente de BRL: " + ticker);
+                if (!result.next() || !"equities".equals(result.getString("asset_type"))) {
+                    throw new IllegalArgumentException(
+                            "Ação OBM não cadastrada: colete os preços deste ticker primeiro");
                 }
                 return result.getLong("id");
             }

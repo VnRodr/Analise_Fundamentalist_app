@@ -28,7 +28,7 @@ def dashboard_database(tmp_path):
         )
         connection.execute(
             "INSERT INTO schema_migrations(version, checksum, applied_at) "
-            "VALUES ('V005__valuation_results.sql', 'test', '2026-02-25T00:00:00Z')"
+            "VALUES ('V007__obm_fundamentals.sql', 'test', '2026-02-25T00:00:00Z')"
         )
         connection.executemany(
             "INSERT INTO companies(ticker, market, name, sector, currency) VALUES (?, 'B3', ?, 'Industrial', 'BRL')",
@@ -36,12 +36,13 @@ def dashboard_database(tmp_path):
         )
         connection.execute(
             "INSERT INTO data_sources(provider, source_uri, collected_at, checksum) "
-            "VALUES ('CVM', 'https://dados.cvm.gov.br/test', '2026-02-25T00:00:00Z', 'test')"
+            "VALUES ('obm', 'https://api.obm.com.br/v1/equities/TEST3/statements', '2026-02-25T00:00:00Z', 'test')"
         )
         connection.execute(
             "INSERT INTO data_sources(provider, source_uri, collected_at, checksum) "
-            "VALUES ('brapi', 'https://brapi.dev/test', '2026-02-28T00:00:00Z', 'price')"
+            "VALUES ('obm', 'https://api.obm.com.br/v1/equities/TEST3/prices', '2026-02-28T00:00:00Z', 'price')"
         )
+        connection.execute("UPDATE companies SET source_id = 1")
         connection.executemany(
             """INSERT INTO financial_periods(company_id, period_start, period_end,
                 statement_type, scope, published_at, revision, source_id)
@@ -56,7 +57,7 @@ def dashboard_database(tmp_path):
         )
         connection.executemany(
             """INSERT INTO analysis_runs(company_id, run_at, input_snapshot, model_version, status)
-               VALUES (?, '2026-02-26T00:00:00Z', '{}', 'cvm-indicators-v1', 'SUCCESS')""",
+               VALUES (?, '2026-02-26T00:00:00Z', '{}', 'obm-indicators-v1', 'SUCCESS')""",
             [(1,), (2,)],
         )
         connection.executemany(
@@ -116,7 +117,7 @@ def test_streamlit_pages_render_local_data_and_saved_valuation(tmp_path):
         "TEST3", "B3", 1, date(2026, 3, 1), Decimal(1000), 2, scenarios,
         (Decimal("0.09"), Decimal("0.10"), Decimal("0.11")),
         (Decimal("-0.01"), Decimal("0"), Decimal("0.01")),
-        "manual://synthetic/test-shares",
+        "https://api.obm.com.br/v1/equities/TEST3/fundamentals",
     ))
     assert outcome.run_id > 0
     add_to_watchlist(database, 1, "Empresa em análise")
@@ -124,7 +125,7 @@ def test_streamlit_pages_render_local_data_and_saved_valuation(tmp_path):
     app = AppTest.from_file(ROOT / "interface" / "app.py").run()
     app.text_input[0].input(str(database)).run()
     assert not app.exception and not app.error
-    for section in ("Empresas", "Indicadores", "Valuation", "Watchlist", "Atualizações e logs"):
+    for section in ("Ativos", "Indicadores", "Valuation", "Watchlist", "Atualizações e logs"):
         app.radio[0].set_value(section).run()
         assert not app.exception and not app.error, section
     app.radio[0].set_value("Comparador").run()
@@ -136,8 +137,8 @@ def test_streamlit_pages_render_local_data_and_saved_valuation(tmp_path):
     for widget in app.text_input:
         if widget.label.startswith("Ações diluídas"):
             widget.input("1000")
-        elif widget.label == "Fonte da quantidade de ações diluídas":
-            widget.input("manual://synthetic/test-shares")
+        elif widget.label == "URI OBM da quantidade de ações diluídas":
+            widget.input("https://api.obm.com.br/v1/equities/TEST3/fundamentals")
         elif widget.key and widget.key.endswith("revenue_growth"):
             widget.input("-1" if widget.key.startswith("conservative") else
                          "1" if widget.key.startswith("optimistic") else "0")

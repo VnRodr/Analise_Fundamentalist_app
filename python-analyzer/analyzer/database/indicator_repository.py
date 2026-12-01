@@ -30,6 +30,7 @@ def latest_dre(
                   s.collected_at AS source_collected_at FROM financial_periods AS p
            JOIN data_sources AS s ON s.id = p.source_id
            WHERE p.company_id = ? AND p.statement_type = 'DRE' AND p.scope = ?
+             AND s.provider = 'obm'
              AND (? IS NULL OR p.period_end = ?)
              AND (? IS NULL OR p.period_start = ?)
              AND (? IS NULL OR p.id = ?)
@@ -56,6 +57,7 @@ def matching_statement(
                   s.collected_at AS source_collected_at FROM financial_periods AS p
            JOIN data_sources AS s ON s.id = p.source_id
            WHERE p.company_id = ? AND p.statement_type = ? AND p.scope = ?
+             AND s.provider = 'obm'
              AND p.period_start = ? AND p.period_end = ?
              AND p.published_at = ? AND p.revision = ? AND s.source_uri = ?
            ORDER BY p.id DESC LIMIT 1""",
@@ -67,7 +69,8 @@ def matching_statement(
     candidates = connection.execute(
         """SELECT p.period_start, p.published_at, p.revision, s.source_uri
            FROM financial_periods AS p JOIN data_sources AS s ON s.id = p.source_id
-           WHERE p.company_id = ? AND p.statement_type = ? AND p.scope = ? AND p.period_end = ?""",
+           WHERE p.company_id = ? AND p.statement_type = ? AND p.scope = ? AND p.period_end = ?
+             AND s.provider = 'obm'""",
         (company_id, statement_type, anchor.scope, anchor.end),
     ).fetchall()
     if not candidates:
@@ -89,7 +92,7 @@ def _statement(connection: sqlite3.Connection, row: sqlite3.Row) -> Statement:
                   s.collected_at AS source_collected_at
            FROM financial_items AS i
            JOIN data_sources AS s ON s.id = i.source_id
-           WHERE i.period_id = ?""",
+           WHERE i.period_id = ? AND s.provider = 'obm'""",
         (row["id"],),
     ):
         accounts[item["account_code"]] = Account(

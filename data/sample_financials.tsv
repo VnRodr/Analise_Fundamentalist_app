@@ -1,4 +1,0 @@
-ticker	market	company_name	sector	currency	period_start	period_end	statement_type	scope	published_at	revision	source_uri	account_code	account_name	amount	unit
-DEMO3	EXEMPLO	Empresa Exemplo S.A.	Industrial	BRL	2024-01-01	2024-12-31	annual	consolidated	2025-03-01	1	manual://synthetic/mvp1	REVENUE	Receita líquida	1000.25	BRL
-DEMO3	EXEMPLO	Empresa Exemplo S.A.	Industrial	BRL	2024-01-01	2024-12-31	annual	consolidated	2025-03-01	1	manual://synthetic/mvp1	NET_INCOME	Lucro líquido	100.05	BRL
-DEMO3	EXEMPLO	Empresa Exemplo S.A.	Industrial	BRL	2024-01-01	2024-12-31	annual	consolidated	2025-03-01	1	manual://synthetic/mvp1	EQUITY	Patrimônio líquido	500.10	BRL

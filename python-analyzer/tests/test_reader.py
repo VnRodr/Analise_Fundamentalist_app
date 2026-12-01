@@ -19,7 +19,7 @@ def test_reads_decimal_and_missing_value_without_turning_null_into_zero(tmp_path
         )
         connection.execute(
             "INSERT INTO data_sources(provider, source_uri, collected_at, checksum) VALUES (?, ?, ?, ?)",
-            ("manual", "manual://synthetic", "2025-01-01T00:00:00Z", "test"),
+            ("obm", "https://api.obm.com.br/v1/equities/DEMO3/statements", "2025-01-01T00:00:00Z", "test"),
         )
         connection.execute(
             """INSERT INTO financial_periods(company_id, period_start, period_end,
@@ -41,4 +41,4 @@ def test_reads_decimal_and_missing_value_without_turning_null_into_zero(tmp_path
     items = {item.account_code: item for item in items_for_period(database, periods[0].id)}
     assert items["REVENUE"].amount == Decimal("1000.25")
     assert items["CAPEX"].amount is None
-    assert items["REVENUE"].source_uri == "manual://synthetic"
+    assert items["REVENUE"].source_uri == "https://api.obm.com.br/v1/equities/DEMO3/statements"

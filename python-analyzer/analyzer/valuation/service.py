@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import urlparse
 
 from analyzer.database.valuation_repository import ObservedInputs, load_observed_inputs, save_valuation
 from analyzer.valuation.dcf import (
@@ -57,6 +58,10 @@ def run_valuation(database: Path, request: ValuationRequest) -> ValuationOutcome
         raise ValueError("Período financeiro inválido")
     if not request.diluted_shares_source.strip() or len(request.diluted_shares_source) > 500:
         raise ValueError("Informe a fonte da quantidade de ações diluídas (até 500 caracteres)")
+    shares_uri = urlparse(request.diluted_shares_source.strip())
+    if (shares_uri.scheme != "https" or shares_uri.netloc != "api.obm.com.br"
+            or not shares_uri.path.startswith("/v1/")):
+        raise ValueError("A quantidade de ações diluídas deve ter uma URI da API OBM")
     database = database.resolve(strict=True)
     connection = sqlite3.connect(database)
     connection.row_factory = sqlite3.Row

@@ -37,7 +37,7 @@ def request():
          scenario("base"), scenario("optimistic", revenue_growth=Decimal("0.01"))),
         (Decimal("0.09"), Decimal("0.10"), Decimal("0.11")),
         (Decimal("-0.01"), Decimal("0"), Decimal("0.01")),
-        "manual://synthetic/test-shares",
+        "https://api.obm.com.br/v1/equities/TEST3/fundamentals",
     )
 
 
@@ -53,11 +53,11 @@ def valuation_database(tmp_path):
         )
         connection.execute(
             "INSERT INTO data_sources(provider, source_uri, collected_at, checksum) "
-            "VALUES ('CVM', 'https://dados.cvm.gov.br/one', '2026-02-25T00:00:00Z', 'check')"
+            "VALUES ('obm', 'https://api.obm.com.br/v1/equities/TEST3/statements', '2026-02-25T00:00:00Z', 'check')"
         )
         connection.execute(
             "INSERT INTO data_sources(provider, source_uri, collected_at, checksum) "
-            "VALUES ('brapi', 'https://brapi.dev/one', '2026-03-01T00:00:00Z', 'price')"
+            "VALUES ('obm', 'https://api.obm.com.br/v1/equities/TEST3/prices', '2026-03-01T00:00:00Z', 'price')"
         )
         connection.execute(
             """INSERT INTO financial_periods(company_id, period_start, period_end,
@@ -71,7 +71,7 @@ def valuation_database(tmp_path):
         )
         connection.execute(
             """INSERT INTO analysis_runs(company_id, run_at, input_snapshot, model_version, status)
-               VALUES (1, '2026-02-25T00:00:00Z', '{}', 'cvm-indicators-v1', 'SUCCESS')"""
+               VALUES (1, '2026-02-25T00:00:00Z', '{}', 'obm-statement-indicators-v1', 'SUCCESS')"""
         )
         connection.execute(
             """INSERT INTO indicators(company_id, period_id, indicator_code, value,

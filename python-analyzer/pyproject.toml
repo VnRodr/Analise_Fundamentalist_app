@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fundamentalist-analyzer"
 version = "0.1.0"
-description = "Leitura e análise local de dados fundamentalistas"
+description = "Análise local de preços e fundamentos recebidos da OBM"
 requires-python = ">=3.11"
 dependencies = []
 

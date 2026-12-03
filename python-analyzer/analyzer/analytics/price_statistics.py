@@ -11,6 +11,13 @@ from analyzer.database.reader import MarketPrice
 Grouping = Literal["latest", "day", "week", "month", "year", "all"]
 
 
+def percentage_change(first: Decimal, last: Decimal) -> Decimal | None:
+    """Variação percentual entre dois fechamentos positivos."""
+    if first <= 0:
+        return None
+    return (last - first) / first * 100
+
+
 @dataclass(frozen=True)
 class PriceSummary:
     period_start: date

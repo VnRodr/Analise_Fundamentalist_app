@@ -1,160 +1,238 @@
 import sqlite3
-from datetime import date
-from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
-from analyzer.database.dashboard import compare_indicators
+from analyzer.database.dashboard import list_companies, list_obm_fundamentals, overview
 from analyzer.database.watchlist_repository import (
     add_to_watchlist, list_watchlist, remove_from_watchlist,
 )
-from analyzer.valuation.dcf import ScenarioParameters
-from analyzer.valuation.service import ValuationRequest, run_valuation
 
 
 ROOT = Path(__file__).resolve().parents[2]
-MIGRATIONS = ROOT / "database" / "migrations"
+SCHEMA = ROOT / "java-collector/src/main/resources/schema.sql"
 
 
 def dashboard_database(tmp_path):
     database = tmp_path / "dashboard.db"
     with sqlite3.connect(database) as connection:
         connection.execute("PRAGMA foreign_keys = ON")
-        for migration in sorted(MIGRATIONS.glob("V*.sql")):
-            connection.executescript(migration.read_text(encoding="utf-8"))
-        connection.execute(
-            "CREATE TABLE schema_migrations(version TEXT PRIMARY KEY, checksum TEXT NOT NULL, applied_at TEXT NOT NULL)"
-        )
-        connection.execute(
-            "INSERT INTO schema_migrations(version, checksum, applied_at) "
-            "VALUES ('V007__obm_fundamentals.sql', 'test', '2026-02-25T00:00:00Z')"
-        )
+        connection.executescript(SCHEMA.read_text(encoding="utf-8"))
         connection.executemany(
-            "INSERT INTO companies(ticker, market, name, sector, currency) VALUES (?, 'B3', ?, 'Industrial', 'BRL')",
-            [("TEST3", "Empresa 3"), ("TEST4", "Empresa 4")],
-        )
-        connection.execute(
             "INSERT INTO data_sources(provider, source_uri, collected_at, checksum) "
-            "VALUES ('obm', 'https://api.obm.com.br/v1/equities/TEST3/statements', '2026-02-25T00:00:00Z', 'test')"
+            "VALUES ('obm', ?, ?, ?)",
+            [
+                ("https://api.obm.com.br/v1/equities/TEST3", "2026-02-25T00:00:00Z", "detail"),
+                ("https://api.obm.com.br/v1/equities/TEST3/prices", "2026-02-26T00:00:00Z", "price"),
+                ("https://api.obm.com.br/v1/equities/TEST3/fundamentals", "2026-02-27T00:00:00Z", "metrics"),
+            ],
         )
         connection.execute(
-            "INSERT INTO data_sources(provider, source_uri, collected_at, checksum) "
-            "VALUES ('obm', 'https://api.obm.com.br/v1/equities/TEST3/prices', '2026-02-28T00:00:00Z', 'price')"
-        )
-        connection.execute("UPDATE companies SET source_id = 1")
-        connection.executemany(
-            """INSERT INTO financial_periods(company_id, period_start, period_end,
-                statement_type, scope, published_at, revision, source_id)
-               VALUES (?, '2025-01-01', '2025-12-31', 'DRE', 'consolidated', '2026-02-25', 1, 1)""",
-            [(1,), (2,)],
-        )
-        connection.executemany(
-            """INSERT INTO financial_items(period_id, account_code, account_name,
-                amount, unit, currency, source_id)
-               VALUES (?, '3.01', 'Receita', ?, 'BRL_THOUSANDS', 'BRL', 1)""",
-            [(1, "100"), (2, "200")],
-        )
-        connection.executemany(
-            """INSERT INTO analysis_runs(company_id, run_at, input_snapshot, model_version, status)
-               VALUES (?, '2026-02-26T00:00:00Z', '{}', 'obm-indicators-v1', 'SUCCESS')""",
-            [(1,), (2,)],
-        )
-        connection.executemany(
-            """INSERT INTO indicators(company_id, period_id, indicator_code, value,
-                formula_version, calculated_at, formula, unit, quality_flags, analysis_run_id)
-               VALUES (?, ?, ?, ?, '1.0', '2026-02-26T00:00:00Z', 'test', ?, '[]', ?)""",
-            [(1, 1, "NET_MARGIN", "0.10", "RATIO", 1),
-             (1, 1, "NET_DEBT", "20", "BRL_THOUSANDS", 1),
-             (2, 2, "NET_MARGIN", "0.20", "RATIO", 2)],
+            "INSERT INTO companies(ticker, market, name, sector, currency, asset_type, source_id) "
+            "VALUES ('TEST3', 'B3', 'Empresa 3', 'Industrial', 'BRL', 'equities', 1)"
         )
         connection.execute(
             "INSERT INTO market_prices(company_id, price_date, close, high, currency, source_id) "
-            "VALUES (1, '2026-02-27', '60', '61', 'BRL', 2)"
+            "VALUES (1, '2026-02-26', '60', '61', 'BRL', 2)"
+        )
+        connection.execute(
+            "INSERT INTO obm_fundamentals(company_id, metric_code, fiscal_period, value, "
+            "upstream_source_code, reference_date, source_id) "
+            "VALUES (1, 'net_margin', '2025-12-31', '0.15', 'cvm', '2026-02-27', 3)"
         )
     return database
 
 
-def test_watchlist_is_persistent_and_comparison_uses_same_interval(tmp_path):
+def test_dashboard_reads_only_obm_data_and_watchlist_persists(tmp_path):
     database = dashboard_database(tmp_path)
-    add_to_watchlist(database, 1, "Acompanhar resultados")
-    first = list_watchlist(database)
-    assert len(first) == 1
-    assert first[0]["note"] == "Acompanhar resultados"
-    add_to_watchlist(database, 1, "Nova nota")
-    assert list_watchlist(database)[0]["created_at"] == first[0]["created_at"]
-    assert list_watchlist(database)[0]["note"] == "Nova nota"
-    rows = compare_indicators(database, [1, 2], "2025-01-01", "2025-12-31", "consolidated")
-    margins = {row["ticker"]: row["value"] for row in rows if row.get("indicator_code") == "NET_MARGIN"}
-    assert margins == {"TEST3": "0.10", "TEST4": "0.20"}
-    assert all(row["period_start"] == "2025-01-01" for row in rows)
-    assert compare_indicators(database, [1, 2], "2025-10-01", "2025-12-31", "consolidated") == [
-        {"ticker": "TEST3", "market": "B3", "period_end": "2025-12-31", "status": "SEM_DRE"},
-        {"ticker": "TEST4", "market": "B3", "period_end": "2025-12-31", "status": "SEM_DRE"},
-    ]
+    assert overview(database)["companies"] == 1
+    assert overview(database)["prices"] == 1
+    assert overview(database)["fundamentals"] == 1
+    assert list_companies(database)[0]["ticker"] == "TEST3"
+    assert list_obm_fundamentals(database, 1)[0]["value"] == "0.15"
+    add_to_watchlist(database, 1, "Acompanhar")
+    assert list_watchlist(database)[0]["note"] == "Acompanhar"
     remove_from_watchlist(database, 1)
     assert list_watchlist(database) == []
 
 
-def test_streamlit_pages_render_local_data_and_saved_valuation(tmp_path):
+def test_streamlit_pages_render_obm_database(tmp_path):
     pytest.importorskip("streamlit")
     from streamlit.testing.v1 import AppTest
 
     database = dashboard_database(tmp_path)
-    base = ScenarioParameters("base", Decimal("0"), Decimal("0.20"), Decimal("0.25"),
-                              Decimal("0"), Decimal("0.05"), Decimal("0"),
-                              Decimal("0.10"), Decimal("0"))
-    scenarios = (
-        ScenarioParameters("conservative", Decimal("-0.01"), base.ebit_margin,
-                           base.tax_rate, base.depreciation_rate, base.capex_rate,
-                           base.working_capital_rate, base.wacc, base.terminal_growth),
-        base,
-        ScenarioParameters("optimistic", Decimal("0.01"), base.ebit_margin,
-                           base.tax_rate, base.depreciation_rate, base.capex_rate,
-                           base.working_capital_rate, base.wacc, base.terminal_growth),
-    )
-    outcome = run_valuation(database, ValuationRequest(
-        "TEST3", "B3", 1, date(2026, 3, 1), Decimal(1000), 2, scenarios,
-        (Decimal("0.09"), Decimal("0.10"), Decimal("0.11")),
-        (Decimal("-0.01"), Decimal("0"), Decimal("0.01")),
-        "https://api.obm.com.br/v1/equities/TEST3/fundamentals",
-    ))
-    assert outcome.run_id > 0
-    add_to_watchlist(database, 1, "Empresa em análise")
-
     app = AppTest.from_file(ROOT / "interface" / "app.py").run()
     app.text_input[0].input(str(database)).run()
     assert not app.exception and not app.error
-    for section in ("Ativos", "Indicadores", "Valuation", "Watchlist", "Atualizações e logs"):
-        app.radio[0].set_value(section).run()
+    for section in ("Ativos", "Indicadores", "Watchlist", "Atualizações e logs"):
+        next(radio for radio in app.radio if radio.label == "Seção").set_value(section).run()
         assert not app.exception and not app.error, section
-    app.radio[0].set_value("Comparador").run()
-    app.multiselect[0].set_value([1, 2]).run()
-    assert not app.exception and not app.error
-    assert app.dataframe
 
-    app.radio[0].set_value("Valuation").run()
-    for widget in app.text_input:
-        if widget.label.startswith("Ações diluídas"):
-            widget.input("1000")
-        elif widget.label == "URI OBM da quantidade de ações diluídas":
-            widget.input("https://api.obm.com.br/v1/equities/TEST3/fundamentals")
-        elif widget.key and widget.key.endswith("revenue_growth"):
-            widget.input("-1" if widget.key.startswith("conservative") else
-                         "1" if widget.key.startswith("optimistic") else "0")
-        elif widget.key and widget.key.endswith("ebit_margin"):
-            widget.input("20")
-        elif widget.key and widget.key.endswith("tax_rate"):
-            widget.input("25")
-        elif widget.key and widget.key.endswith("capex_rate"):
-            widget.input("5")
-        elif widget.key and widget.key.endswith(("depreciation_rate", "working_capital_rate",
-                                                 "terminal_growth")):
-            widget.input("0")
-        elif widget.key and widget.key.endswith("wacc"):
-            widget.input("10")
-    next(button for button in app.button if button.label == "Calcular e registrar os cenários").click().run()
-    assert not app.exception and not app.error
-    assert any("Três cenários registrados" in message.value for message in app.success)
+
+def test_indicator_values_and_period_filters(tmp_path):
+    pytest.importorskip("streamlit")
+    from streamlit.testing.v1 import AppTest
+    import sys
+
+    sys.path.insert(0, str(ROOT / "interface"))
+    from app import _fundamental_value, _indicator_name
+
+    assert _fundamental_value("1234.565") == "1.234,57"
+    assert _fundamental_value("12.000") == "12"
+    assert _fundamental_value("-0.005") == "-0,01"
+    assert _fundamental_value(None) == "Ausente"
+    assert _indicator_name("net_margin") == "Margem líquida"
+    assert _indicator_name("current_ratio") == "Liquidez corrente"
+    assert _indicator_name("unknown_metric") == "Unknown metric"
+
+    database = dashboard_database(tmp_path)
     with sqlite3.connect(database) as connection:
-        assert connection.execute("SELECT COUNT(*) FROM valuation_scenarios").fetchone()[0] == 6
+        connection.executemany(
+            "INSERT INTO obm_fundamentals(company_id, metric_code, fiscal_period, value, "
+            "upstream_source_code, source_id) VALUES (1, 'net_margin', ?, ?, 'cvm', 3)",
+            [("2025-06-30", "2.456"), ("2024-12-31", "1.235")],
+        )
+        connection.execute(
+            "INSERT INTO obm_fundamentals(company_id, metric_code, fiscal_period, value, "
+            "upstream_source_code, source_id) "
+            "VALUES (1, 'current_ratio', '2025-06-30', '1.5', 'cvm', 3)"
+        )
+    app = AppTest.from_file(ROOT / "interface" / "app.py").run()
+    next(field for field in app.text_input if field.label == "Caminho do SQLite").input(str(database)).run()
+    next(radio for radio in app.radio if radio.label == "Seção").set_value("Indicadores").run()
+    next(radio for radio in app.radio if radio.label == "Filtrar por período fiscal").set_value("Ano").run()
+    next(field for field in app.selectbox if field.label == "Ano fiscal").select("2024").run()
+    assert app.dataframe[0].value["Período fiscal"].tolist() == ["2024-12-31"]
+    assert app.dataframe[0].value["Indicador"].tolist() == ["Margem líquida"]
+    assert app.dataframe[0].value["Valor"].tolist() == ["1,24"]
+    assert "Fonte" not in app.dataframe[0].value.columns
+    next(field for field in app.selectbox if field.label == "Ano fiscal").select("2025").run()
+    annual = app.dataframe[0].value
+    assert annual.set_index("Indicador")["Período fiscal"].to_dict() == {
+        "Margem líquida": "2025-12-31", "Liquidez corrente": "2025-06-30",
+    }
+    next(field for field in app.toggle if field.label == "Mostrar todos os períodos do ano").set_value(
+        True
+    ).run()
+    assert app.dataframe[0].value["Indicador"].tolist().count("Margem líquida") == 2
+    assert any("várias datas do ano" in caption.value for caption in app.caption)
+    next(radio for radio in app.radio if radio.label == "Filtrar por período fiscal").set_value("Mês").run()
+    next(field for field in app.selectbox if field.label == "Mês fiscal").select("2025-06").run()
+    monthly = app.dataframe[0].value
+    assert monthly["Período fiscal"].tolist() == ["2025-06-30", "2025-06-30"]
+    assert monthly.set_index("Indicador").loc["Margem líquida", "Valor"] == "2,46"
+    assert not app.exception and not app.error
+
+
+def test_indicator_groups_individual_selection_and_missing_values(tmp_path):
+    pytest.importorskip("streamlit")
+    from streamlit.testing.v1 import AppTest
+    import sys
+
+    sys.path.insert(0, str(ROOT / "interface"))
+    from indicator_catalog import INDICATOR_GROUPS, INDICATOR_NAMES, MAIN_INDICATORS, OTHER_GROUP, group_codes
+
+    categorized = [code for codes in INDICATOR_GROUPS.values() for code in codes]
+    assert len(categorized) == len(set(categorized))
+    assert set(categorized) == set(INDICATOR_NAMES)
+    assert set(MAIN_INDICATORS) <= set(categorized)
+    assert group_codes(OTHER_GROUP, {"unknown_metric", "net_margin"}) == {"unknown_metric"}
+
+    database = dashboard_database(tmp_path)
+    with sqlite3.connect(database) as connection:
+        connection.executemany(
+            "INSERT INTO obm_fundamentals(company_id, metric_code, fiscal_period, value, "
+            "upstream_source_code, source_id) VALUES (1, ?, '2025-12-31', ?, 'cvm', 3)",
+            [("current_ratio", "1.5"), ("gross_margin", "0.23"),
+             ("unknown_metric", "7"), ("net_debt_ebitda", None), ("gross_debt", None)],
+        )
+
+    app = AppTest.from_file(ROOT / "interface" / "app.py").run()
+    next(field for field in app.text_input if field.label == "Caminho do SQLite").input(str(database)).run()
+    next(radio for radio in app.radio if radio.label == "Seção").set_value("Indicadores").run()
+    assert app.dataframe[0].value["Indicador"].tolist() == ["Liquidez corrente", "Margem líquida"]
+    assert len(app.dataframe) == 1
+
+    next(field for field in app.multiselect if field.label == "Adicionar grupos").set_value(["Margens"]).run()
+    assert app.dataframe[1].value["Indicador"].tolist() == ["Margem bruta"]
+    next(field for field in app.multiselect if field.label == "Adicionar indicadores individuais").set_value(
+        ["unknown_metric"]
+    ).run()
+    assert app.dataframe[2].value["Indicador"].tolist() == ["Unknown metric"]
+
+    next(field for field in app.toggle if field.label == "Incluir indicadores com valor ausente").set_value(
+        True
+    ).run()
+    assert "Dívida líquida / EBITDA" in app.dataframe[0].value["Indicador"].tolist()
+    assert app.dataframe[0].value.set_index("Indicador").loc["Dívida líquida / EBITDA", "Valor"] == "Ausente"
+    next(field for field in app.multiselect if field.label == "Adicionar grupos").set_value(
+        ["Margens", "Dívida e liquidez"]
+    ).run()
+    assert app.dataframe[2].value["Indicador"].tolist() == ["Dívida bruta"]
+    next(field for field in app.toggle if field.label == "Incluir indicadores com valor ausente").set_value(
+        False
+    ).run()
+    assert len(app.dataframe) == 3
+    assert not app.exception and not app.error
+
+
+def test_price_tables_show_only_requested_summary_columns(tmp_path):
+    pytest.importorskip("streamlit")
+    from streamlit.testing.v1 import AppTest
+
+    database = dashboard_database(tmp_path)
+    app = AppTest.from_file(ROOT / "interface" / "app.py").run()
+    next(field for field in app.text_input if field.label == "Caminho do SQLite").input(str(database)).run()
+    next(radio for radio in app.radio if radio.label == "Seção").set_value("Ativos").run()
+
+    annual, monthly, daily = (table.value for table in app.dataframe)
+    assert annual.columns.tolist() == [
+        "Ano", "Média dos fechamentos", "Maior fechamento", "Maior máxima diária",
+    ]
+    assert monthly.columns.tolist() == [
+        "Mês", "Média dos fechamentos", "Maior fechamento", "Maior máxima diária",
+    ]
+    assert "Fonte" not in daily.columns
+    assert not any("api.obm.com.br" in caption.value for caption in app.caption)
+    assert not app.exception and not app.error
+
+
+def test_streamlit_rejects_old_database(tmp_path):
+    pytest.importorskip("streamlit")
+    from streamlit.testing.v1 import AppTest
+
+    database = tmp_path / "old.db"
+    with sqlite3.connect(database) as connection:
+        connection.execute("CREATE TABLE companies (id INTEGER PRIMARY KEY, ticker TEXT)")
+    app = AppTest.from_file(ROOT / "interface" / "app.py").run()
+    app.text_input[0].input(str(database)).run()
+    assert any("Banco incompatível" in warning.value for warning in app.warning)
+
+
+def test_asset_search_runs_only_after_submitting_form(tmp_path, monkeypatch):
+    pytest.importorskip("streamlit")
+    from streamlit.testing.v1 import AppTest
+    import sys
+
+    sys.path.insert(0, str(ROOT / "interface"))
+    import collector_bridge
+
+    calls = []
+    monkeypatch.setattr(collector_bridge, "collector_available", lambda: True)
+    monkeypatch.setattr(collector_bridge, "api_key_available", lambda: True)
+    monkeypatch.setattr(collector_bridge, "search_assets", lambda query, page: (
+        calls.append((query, page)) or {"results": [
+            {"ticker": "WEGE3", "name": "Weg", "type": "equities"}
+        ], "total": 1, "page_size": 50}))
+
+    database = dashboard_database(tmp_path)
+    app = AppTest.from_file(ROOT / "interface" / "app.py").run()
+    next(field for field in app.text_input if field.label == "Caminho do SQLite").input(str(database)).run()
+    next(radio for radio in app.radio if radio.label == "Seção").set_value("Ativos").run()
+    next(field for field in app.text_input if field.label == "Nome ou ticker").input("Weg")
+    assert calls == []
+    next(button for button in app.button if button.label == "Pesquisar").click().run()
+    assert calls == [("Weg", 1)]
+    next(button for button in app.button if button.label == "Abrir histórico").click().run()
+    assert calls == [("Weg", 1)]
+    assert not app.exception and not app.error

@@ -1,7 +1,7 @@
 package app.analise.fundamentalista.collector.modules.obmfundamental.service;
 
 import app.analise.fundamentalista.collector.config.SqliteConnection;
-import app.analise.fundamentalista.collector.migration.service.MigrationService;
+import app.analise.fundamentalista.collector.config.SchemaInitializer;
 import app.analise.fundamentalista.collector.modules.company.model.Company;
 import app.analise.fundamentalista.collector.modules.company.repository.CompanyRepository;
 import app.analise.fundamentalista.collector.modules.datasource.model.DataSource;
@@ -88,7 +88,7 @@ class ObmFundamentalCollectionServiceTest {
 
     private Path initializedDatabase() throws Exception {
         Path database = temporary.resolve("fundamentals.db");
-        new MigrationService().apply(database, Path.of("..", "database", "migrations"));
+        new SchemaInitializer().initialize(database);
         try (Connection connection = SqliteConnection.open(database)) {
             long sourceId = new DataSourceRepository(connection).findOrCreate(new DataSource(
                     "obm", "https://api.obm.com.br/v1/equities/WEGE3", Instant.now(),

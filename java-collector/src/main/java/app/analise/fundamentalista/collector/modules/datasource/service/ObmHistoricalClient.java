@@ -4,11 +4,13 @@ import app.analise.fundamentalista.collector.modules.company.model.AssetType;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
 public final class ObmHistoricalClient {
@@ -48,7 +50,17 @@ public final class ObmHistoricalClient {
     }
 
     public URI searchUri(String ticker) {
-        return baseUri.resolve("/v1/search?q=" + ticker + "&page_size=200");
+        return searchUri(ticker, 1, PAGE_SIZE);
+    }
+
+    public URI searchUri(String query, int page, int pageSize) {
+        String value = query == null ? "" : query.trim();
+        if (value.isEmpty() || value.length() > 200 || page < 1
+                || pageSize < 1 || pageSize > PAGE_SIZE) {
+            throw new IllegalArgumentException("Consulta ou página de busca OBM inválida");
+        }
+        return baseUri.resolve("/v1/search?q=" + URLEncoder.encode(value, StandardCharsets.UTF_8)
+                + "&page=" + page + "&page_size=" + pageSize);
     }
 
     public URI detailUri(String ticker, AssetType type) {

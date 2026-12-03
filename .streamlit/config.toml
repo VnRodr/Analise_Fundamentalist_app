@@ -1,0 +1,9 @@
+[theme]
+base = "light"
+primaryColor = "#334155"
+backgroundColor = "#f5f6f7"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#111827"
+font = "sans serif"
+baseFontSize = 18
+dataframeHeaderTextColor = "#334155"

@@ -1,493 +1,510 @@
-"""Interface local da análise fundamentalista (MVP 5)."""
+"""Telas locais para pesquisa, cotações e fundamentos obtidos pela OBM."""
 
 import sqlite3
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 from pathlib import Path
 
 import streamlit as st
 
-from analyzer.analytics.price_statistics import summarize_prices
-from analyzer.calculations.service import run_indicators
-from analyzer.database.dashboard import (
-    analysis_snapshot, compare_indicators, import_logs, indicator_runs,
-    indicators_for_run, list_companies, list_items, list_obm_fundamentals,
-    list_periods, overview,
-    valuation_runs, valuations_for_run,
-)
+from analyzer.analytics.history import missing_years, select_history, years_before
+from analyzer.analytics.price_statistics import percentage_change, summarize_prices
+from analyzer.database.dashboard import import_logs, list_companies, list_obm_fundamentals, overview
 from analyzer.database.reader import list_market_prices
-from analyzer.database.watchlist_repository import (
-    add_to_watchlist, list_watchlist, remove_from_watchlist,
+from analyzer.database.watchlist_repository import add_to_watchlist, list_watchlist, remove_from_watchlist
+from chart_specs import annual_comparison_spec, price_history_spec
+from collector_bridge import (
+    CollectorError, api_key_available, collect_fundamentals, collect_prices,
+    collector_available, initialize_database, search_assets,
 )
-from analyzer.valuation.dcf import ScenarioParameters, default_sensitivity_axes
-from analyzer.valuation.service import (
-    ValuationRequest, preview_inputs, run_valuation,
+from indicator_catalog import (
+    INDICATOR_GROUPS, MAIN_INDICATORS, OTHER_GROUP, group_codes,
+    indicator_name as _indicator_name,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATABASE = ROOT / "data" / "obm.db"
-SCENARIO_LABELS = {
-    "conservative": "Conservador",
-    "base": "Base",
-    "optimistic": "Otimista",
-}
-RATE_FIELDS = (
-    ("revenue_growth", "Crescimento anual da receita"),
-    ("ebit_margin", "Margem EBIT"),
-    ("tax_rate", "Impostos sobre EBIT positivo"),
-    ("depreciation_rate", "Depreciação / receita"),
-    ("capex_rate", "CAPEX / receita"),
-    ("working_capital_rate", "Δ capital de giro / Δ receita"),
-    ("wacc", "WACC"),
-    ("terminal_growth", "Crescimento terminal"),
-)
-
-
-def _decimal(value: str) -> Decimal:
-    try:
-        number = Decimal(value.strip().replace(",", "."))
-    except (InvalidOperation, AttributeError):
-        raise ValueError(f"Número decimal inválido: {value!r}") from None
-    if not number.is_finite():
-        raise ValueError("Use somente números decimais finitos")
-    return number
-
-
-def _rate(value: str, label: str) -> Decimal:
-    if not value.strip():
-        raise ValueError(f"Preencha {label}")
-    return _decimal(value) / 100
+ASSET_TYPES = {"equities": "Ação", "bdrs": "BDR", "fiis": "FII", "etfs": "ETF"}
 
 
 def _money(value: str | Decimal | None, unit: str | None = None) -> str:
     if value is None:
         return "Ausente"
     number = Decimal(str(value))
-    if unit == "RATIO":
-        return f"{number * 100:.2f}%".replace(".", ",")
     formatted = f"{number:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
     return f"{formatted} {unit}" if unit else formatted
+
+
+def _percent(value: Decimal | None) -> str | None:
+    return f"{value:+.2f}%".replace(".", ",") if value is not None else None
+
+
+def _fundamental_value(value: str | None) -> str:
+    """Formata somente a apresentação; mantém a precisão original no SQLite."""
+    if value is None:
+        return "Ausente"
+    with localcontext() as context:
+        context.rounding = ROUND_HALF_UP
+        formatted = f"{Decimal(value):,.2f}"
+    if formatted == "-0.00":
+        formatted = "0.00"
+    integer, fraction = formatted.split(".")
+    fraction = fraction.rstrip("0")
+    return integer.replace(",", ".") + (f",{fraction}" if fraction else "")
+
+
+def _intro(kicker: str, title: str, description: str) -> None:
+    st.markdown(f'<p class="eyebrow">{kicker}</p>', unsafe_allow_html=True)
+    st.header(title)
+    st.markdown(f'<p class="page-intro">{description}</p>', unsafe_allow_html=True)
 
 
 def _company_selector(database: Path, key: str) -> dict | None:
     companies = list_companies(database)
     if not companies:
-        st.info("Nenhum ativo OBM cadastrado. Use o coletor Java com um ticker B3.")
+        st.info("Nenhum ativo cadastrado. Pesquise um nome ou ticker na seção Ativos.")
         return None
     by_id = {company["id"]: company for company in companies}
-    selected = st.selectbox("Empresa", list(by_id),
-                            format_func=lambda identifier: (
-                                f"{by_id[identifier]['ticker']}/{by_id[identifier]['market']} — "
-                                f"{by_id[identifier]['name']}"), key=key)
+    selected = st.selectbox(
+        "Ativo", list(by_id),
+        format_func=lambda identifier: f"{by_id[identifier]['ticker']} · {by_id[identifier]['name']}",
+        key=key,
+    )
     return by_id[selected]
-
-
-def _period_label(period: dict) -> str:
-    return (f"{period['statement_type']} · {period['period_start']} a {period['period_end']} · "
-            f"{period['scope']} · publicação {period['published_at']} · revisão {period['revision']}")
 
 
 def _schema_ready(database: Path) -> bool:
     try:
         with sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True) as connection:
-            row = connection.execute(
-                "SELECT 1 FROM schema_migrations WHERE version = 'V007__obm_fundamentals.sql'"
-            ).fetchone()
-            return row is not None
+            tables = {row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(companies)")}
+            application_id = connection.execute("PRAGMA application_id").fetchone()[0]
+            return (application_id == 1329741105
+                    and tables == {"companies", "data_sources", "market_prices",
+                                   "obm_fundamentals", "import_logs", "watchlist"}
+                    and {"asset_type", "source_id"} <= columns)
     except sqlite3.Error:
         return False
 
 
+def _collector_hint() -> bool:
+    if not collector_available():
+        st.info("Para pesquisar e coletar, prepare o Java na raiz do projeto: "
+                "mise exec -- gradle -p java-collector installDist")
+        return False
+    if not api_key_available():
+        st.info("Para consultar a OBM, defina OBM_API_KEY no ambiente ou em .env local.")
+        return False
+    return True
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _cached_search(query: str, page: int) -> dict:
+    return search_assets(query, page)
+
+
+def _search_panel() -> None:
+    with st.container(border=True):
+        st.subheader("Pesquisar na OBM")
+        st.caption("Encontre ação, BDR, FII ou ETF por nome ou ticker. A busca só ocorre ao confirmar.")
+        with st.form("asset_search", border=False):
+            query = st.text_input("Nome ou ticker", placeholder="Ex.: Weg ou WEGE3", max_chars=200)
+            submitted = st.form_submit_button("Pesquisar", type="primary")
+        if submitted:
+            if query.strip():
+                st.session_state["search_query"] = query.strip()
+                st.session_state["search_page"] = 1
+                st.session_state["search_pending"] = True
+                st.session_state.pop("search_payload", None)
+            else:
+                st.session_state.pop("search_query", None)
+                st.session_state.pop("search_payload", None)
+                st.warning("Digite um nome ou ticker.")
+        active_query = st.session_state.get("search_query")
+        if not active_query or not _collector_hint():
+            return
+        page = st.session_state.get("search_page", 1)
+        if st.session_state.pop("search_pending", False):
+            try:
+                with st.spinner("Consultando o catálogo da OBM..."):
+                    st.session_state["search_payload"] = _cached_search(active_query, page)
+            except CollectorError as error:
+                st.error(str(error))
+                return
+        result = st.session_state.get("search_payload")
+        if result is None:
+            return
+        assets = sorted(result["results"],
+                        key=lambda item: item["ticker"].casefold() != active_query.casefold())
+        st.caption(f"{result['total']} resultado(s) para “{active_query}” · página {page}")
+        if assets:
+            chosen = st.selectbox(
+                "Resultados", range(len(assets)), key=f"search_result_{active_query}_{page}",
+                format_func=lambda index: (
+                    f"{assets[index]['ticker']} · {assets[index]['name']} "
+                    f"({ASSET_TYPES.get(assets[index]['type'], assets[index]['type'])})"),
+            )
+            if st.button("Selecionar ativo", key="select_search_asset"):
+                st.session_state["selected_asset"] = assets[chosen]
+                st.rerun()
+        else:
+            st.info("Nenhum ativo das classes suportadas nesta página.")
+        previous, following, _ = st.columns([1, 1, 5])
+        if previous.button("← Anterior", disabled=page <= 1):
+            st.session_state["search_page"] = page - 1
+            st.session_state["search_pending"] = True
+            st.session_state.pop("search_payload", None)
+            st.rerun()
+        if following.button("Próxima →", disabled=page * result["page_size"] >= result["total"]):
+            st.session_state["search_page"] = page + 1
+            st.session_state["search_pending"] = True
+            st.session_state.pop("search_payload", None)
+            st.rerun()
+
+
+def _collect_panel(database: Path, ticker: str, asset_type: str) -> None:
+    with st.container(border=True):
+        st.subheader("Coletar histórico da OBM")
+        st.caption("Os preços serão gravados no SQLite antes de aparecerem nos gráficos. "
+                   "Uma coleta longa pode levar minutos e consumir a cota da API.")
+        if not _collector_hint():
+            return
+        with st.form(f"collect_{ticker}", border=False):
+            first, last = st.columns(2)
+            start = first.date_input("Data inicial", value=years_before(date.today(), 10),
+                                     key=f"collect_start_{ticker}")
+            end = last.date_input("Data final", value=date.today(), key=f"collect_end_{ticker}")
+            submitted = st.form_submit_button("Coletar cotações", type="primary")
+        if submitted:
+            try:
+                with st.spinner("Coletando e gravando cotações no SQLite..."):
+                    result = collect_prices(database, ticker, start, end)
+                st.session_state["notice"] = result
+                st.rerun()
+            except CollectorError as error:
+                st.error(str(error))
+        if asset_type == "equities" and st.button("Coletar fundamentos OBM", key=f"fundamentals_{ticker}"):
+            try:
+                with st.spinner("Coletando fundamentos da OBM..."):
+                    result = collect_fundamentals(database, ticker)
+                st.session_state["notice"] = result
+                st.rerun()
+            except CollectorError as error:
+                st.error(str(error))
+
+
 def show_overview(database: Path) -> None:
-    st.header("Visão geral")
+    _intro("PANORAMA", "Visão geral", "Dados locais recebidos da OBM, com origem e data de coleta.")
     summary = overview(database)
     first, second, third = st.columns(3)
     first.metric("Ativos", summary["companies"])
-    second.metric("Demonstrativos", summary["periods"])
-    third.metric("Pregões com cotação", summary["prices"])
-    if summary["last_import"]:
+    second.metric("Pregões com cotação", summary["prices"])
+    third.metric("Fundamentos OBM", summary["fundamentals"])
+    left, right = st.columns([2, 1], gap="large")
+    with left:
+        st.subheader("Ativos acompanhados")
+        watched = list_watchlist(database)
+        if watched:
+            st.dataframe(watched, hide_index=True, width="stretch", row_height=44)
+        else:
+            st.info("A watchlist está vazia. Adicione ativos na seção Watchlist.")
+    with right:
+        st.subheader("Última coleta")
         last = summary["last_import"]
-        st.caption(f"Última importação: {last['status']} · {last['finished_at'] or 'em andamento'}")
-        if last["error_message"]:
-            st.warning(last["error_message"])
-    st.subheader("Ativos acompanhados")
-    watched = list_watchlist(database)
-    if watched:
-        st.dataframe(watched, hide_index=True)
+        if last:
+            st.write(f"**{last['status']}**")
+            st.caption(last["finished_at"] or "Em andamento")
+            if last["error_message"]:
+                st.warning(last["error_message"])
+        else:
+            st.info("Ainda não há coletas registradas.")
+    st.caption("Esta ferramenta apresenta dados e estatísticas, sem recomendação de investimento.")
+
+
+def _history_window(prices: list, ticker: str) -> tuple[list, date, date] | None:
+    last_quote = prices[-1].date
+    option = st.selectbox("Janela histórica", ("10 anos", "5 anos", "Personalizado"),
+                          key=f"window_{ticker}")
+    if option == "Personalizado":
+        first, last = st.columns(2)
+        start = first.date_input("Início", value=years_before(last_quote, 10),
+                                 key=f"history_start_{ticker}")
+        end = last.date_input("Fim", value=last_quote, max_value=last_quote,
+                              key=f"history_end_{ticker}")
+        if start > end or not years_before(end, 10) <= start <= years_before(end, 5):
+            st.warning("Escolha um intervalo personalizado de 5 a 10 anos, com início anterior ao fim.")
+            return None
+        selected = [price for price in prices if start <= price.date <= end]
     else:
-        st.info("A watchlist está vazia. Adicione ativos na seção Watchlist.")
-    st.caption("Dados observados, indicadores e estimativas são apresentados separadamente. "
-               "A aplicação é educacional e não produz recomendação de investimento.")
+        end = st.date_input("Fim da janela", value=last_quote, max_value=last_quote,
+                            key=f"history_end_{ticker}")
+        years = 10 if option == "10 anos" else 5
+        start = years_before(end, years)
+        selected = select_history(prices, years, end=end)
+    return selected, start, end
+
+
+def _show_history(database: Path, company: dict) -> None:
+    ticker = company["ticker"]
+    prices = list_market_prices(database, ticker, company["market"])
+    if not prices:
+        st.info("Este ativo ainda não tem preços coletados. Use a coleta da OBM abaixo.")
+        _collect_panel(database, ticker, company["asset_type"])
+        return
+    st.caption(f"{ASSET_TYPES.get(company['asset_type'], company['asset_type'])} · "
+               f"{company['sector'] or 'Setor não informado'} · {company['currency']}")
+    selection = _history_window(prices, ticker)
+    if selection is None:
+        return
+    selected, start, end = selection
+    if not selected:
+        st.info("Não há pregões armazenados nessa janela.")
+        _collect_panel(database, ticker, company["asset_type"])
+        return
+    summary = summarize_prices(selected, "all")[0]
+    latest = selected[-1]
+    delta = percentage_change(selected[0].close, latest.close)
+    first, second, third, fourth = st.columns(4)
+    first.metric("Último fechamento bruto", _money(latest.close, latest.currency),
+                 delta=_percent(delta), delta_color="normal")
+    second.metric("Média dos fechamentos", _money(summary.average_close, summary.currency))
+    third.metric("Maior máxima diária", _money(summary.maximum_high, summary.currency))
+    fourth.metric("Pregões na janela", summary.trading_days)
+    st.caption(f"Último pregão exibido: {latest.date} · primeiro: {selected[0].date} · "
+               "variação entre os fechamentos brutos das duas datas.")
+    if (selected[0].date - start).days > 30:
+        st.info(f"Cobertura parcial: a janela começa em {start}, mas o primeiro pregão armazenado é "
+                f"{selected[0].date}.")
+    absent = missing_years(selected, start, end)
+    if absent:
+        st.warning("Anos sem cotação na janela: " + ", ".join(map(str, absent)))
+
+    st.subheader("Evolução do preço")
+    adjusted_available = any(price.adjusted_close is not None for price in selected)
+    basis = st.radio("Base da série", ("Ajustado", "Bruto") if adjusted_available else ("Bruto",),
+                     horizontal=True, key=f"price_basis_{ticker}_{'adjusted' if adjusted_available else 'raw'}")
+    adjusted = basis == "Ajustado"
+    if adjusted and any(price.adjusted_close is None for price in selected):
+        st.caption("Pregões sem fechamento ajustado aparecem como lacunas na série.")
+    st.echarts_chart(price_history_spec(selected, adjusted), height=420, theme=None,
+                    key=f"price_chart_{ticker}",
+                    alt=f"Fechamento {basis.lower()} de {ticker} entre {selected[0].date} e {latest.date}")
+    st.caption("Verde indica alta, vermelho indica queda e cinza indica estabilidade na base exibida. "
+               "A variação do cartão acima usa fechamentos brutos.")
+    annual = summarize_prices(selected, "year")
+    st.subheader("Comparação anual")
+    st.caption("Média e maiores valores usam preços brutos nominais. "
+               "Anos de início e fim podem estar incompletos. A maior máxima fica ausente "
+               "se algum pregão do ano não tiver esse dado.")
+    st.echarts_chart(annual_comparison_spec(annual), height=340, theme=None,
+                    key=f"annual_chart_{ticker}",
+                    alt=f"Comparação anual de média, maior fechamento e máxima diária de {ticker}")
+    st.dataframe([
+        {"Ano": row.period_start.year,
+         "Média dos fechamentos": _money(row.average_close, row.currency),
+         "Maior fechamento": _money(row.maximum_close, row.currency),
+         "Maior máxima diária": _money(row.maximum_high, row.currency)}
+        for row in annual
+    ], hide_index=True, width="stretch", row_height=44)
+    with st.expander("Resumo mensal e cotações diárias"):
+        monthly = summarize_prices(selected, "month")
+        st.dataframe([
+            {"Mês": str(row.period_start)[:7],
+             "Média dos fechamentos": _money(row.average_close, row.currency),
+             "Maior fechamento": _money(row.maximum_close, row.currency),
+             "Maior máxima diária": _money(row.maximum_high, row.currency)}
+            for row in monthly
+        ], hide_index=True, width="stretch", row_height=44)
+        st.dataframe([
+            {"Pregão": str(price.date), "Fechamento bruto": str(price.close),
+             "Fechamento ajustado": str(price.adjusted_close) if price.adjusted_close is not None else "Ausente",
+             "Máxima bruta": str(price.high) if price.high is not None else "Ausente",
+             "Moeda": price.currency}
+            for price in selected[-100:]
+        ], hide_index=True, width="stretch", row_height=44)
+    with st.expander("Atualizar dados deste ativo pela OBM"):
+        _collect_panel(database, ticker, company["asset_type"])
 
 
 def show_companies(database: Path) -> None:
-    st.header("Ativos e histórico financeiro")
-    company = _company_selector(database, "company_history")
-    if company is None:
+    _intro("MERCADO B3", "Ativos e histórico", "Pesquise na OBM e compare de 5 a 10 anos de preços armazenados.")
+    _search_panel()
+    companies = list_companies(database)
+    by_ticker = {company["ticker"]: company for company in companies}
+    if companies:
+        with st.container(border=True):
+            st.subheader("Ativos já coletados")
+            chosen = st.selectbox("Abrir do banco local", list(by_ticker),
+                                  format_func=lambda ticker: f"{ticker} · {by_ticker[ticker]['name']}")
+            if st.button("Abrir histórico", key="open_local_asset"):
+                st.session_state["selected_asset"] = {"ticker": chosen}
+                st.rerun()
+    selected = st.session_state.get("selected_asset")
+    if selected is None and companies:
+        selected = {"ticker": companies[0]["ticker"]}
+    if selected is None:
+        st.info("Pesquise um ativo acima para iniciar a coleta.")
         return
-    st.caption(f"Classe: {company['asset_type']} · Setor: {company['sector'] or 'Não informado'} "
-               f"· Moeda: {company['currency']}")
-    periods = list_periods(database, company["id"])
-    if periods:
-        selected = st.selectbox("Demonstrativo e revisão", periods,
-                                format_func=_period_label, key="financial_period")
-        st.caption(f"Fonte: {selected['source_uri']} · coletado em {selected['collected_at']} · "
-                   f"SHA-256: {selected['checksum']}")
-        items = list_items(database, selected["id"])
-        st.dataframe([
-            {"Conta": item["account_code"], "Descrição": item["account_name"],
-             "Valor": item["amount"] if item["amount"] is not None else "Ausente",
-             "Unidade": item["unit"], "Moeda": item["currency"],
-             "Fonte": item["source_uri"]}
-            for item in items
-        ], hide_index=True)
+    ticker = selected["ticker"]
+    company = by_ticker.get(ticker)
+    st.divider()
+    st.subheader(f"{ticker} · {company['name'] if company else selected.get('name', 'Ativo da OBM')}")
+    if company:
+        _show_history(database, company)
     else:
-        st.info("A OBM ainda não forneceu demonstrativos com contas para este ativo.")
+        st.info("Este ativo foi encontrado na OBM, mas ainda não tem dados no SQLite.")
+        _collect_panel(database, ticker, selected.get("type", ""))
 
-    st.subheader("Preços diários")
-    prices = list_market_prices(database, company["ticker"], company["market"])
-    if not prices:
-        st.info("Sem preços históricos. Use o coletor Java para consultar a OBM.")
+
+def _indicator_table(rows: list[dict], codes: set[str]) -> None:
+    selected = [row for row in rows if row["metric_code"] in codes]
+    if not selected:
+        st.info("Nenhum indicador deste grupo no período selecionado.")
         return
-    latest = prices[-1]
-    st.metric("Último fechamento armazenado", _money(latest.close, latest.currency),
-              help=f"Pregão {latest.date}; fonte {latest.source_uri}. Não é cotação em tempo real.")
-    st.caption(f"Última cotação: {latest.date} · {latest.source_uri} · coletada em {latest.collected_at}")
-    chart_data = []
-    for price in prices:
-        chart_data.append({"date": str(price.date), "series": "Fechamento",
-                           "value_text": str(price.close)})
-        if price.high is not None:
-            chart_data.append({"date": str(price.date), "series": "Máxima diária",
-                               "value_text": str(price.high)})
-    st.vega_lite_chart(chart_data, {
-        "transform": [{"calculate": "toNumber(datum.value_text)", "as": "value"}],
-        "mark": {"type": "line", "point": True},
-        "encoding": {
-            "x": {"field": "date", "type": "temporal", "title": "Pregão"},
-            "y": {"field": "value", "type": "quantitative", "title": company["currency"]},
-            "color": {"field": "series", "type": "nominal", "title": "Série"},
-            "tooltip": [{"field": "date", "type": "temporal"},
-                        {"field": "series", "type": "nominal"},
-                        {"field": "value", "type": "quantitative"}],
-        },
-    }, alt="Evolução do fechamento e da máxima diária por pregão")
-    with st.expander("Resumo mensal de fechamentos e máximas"):
-        summaries = summarize_prices(prices, "month")
-        st.dataframe([
-            {"Mês": str(row.period_start)[:7], "Pregões": row.trading_days,
-             "Média dos fechamentos": _money(row.average_close, row.currency),
-             "Maior fechamento": _money(row.maximum_close, row.currency),
-             "Maior máxima diária": (_money(row.maximum_high, row.currency)
-                                     if row.maximum_high is not None else "Indisponível")}
-            for row in summaries
-        ], hide_index=True)
     st.dataframe([
-        {"Pregão": str(price.date), "Fechamento": str(price.close),
-         "Máxima": str(price.high) if price.high is not None else "Ausente",
-         "Fechamento ajustado": (str(price.adjusted_close)
-                                 if price.adjusted_close is not None else "Ausente"),
-         "Moeda": price.currency, "Fonte": price.source_uri}
-        for price in prices[-100:]
-    ], hide_index=True)
+        {"Indicador": _indicator_name(row["metric_code"]),
+         "Valor": _fundamental_value(row["value"]),
+         "Período fiscal": row["fiscal_period"],
+         "Data de referência": row["reference_date"],
+         "Origem primária": row["upstream_source_code"]}
+        for row in selected
+    ], hide_index=True, width="stretch", row_height=44, column_config={
+        "Indicador": st.column_config.TextColumn(width="large"),
+        "Valor": st.column_config.TextColumn(width="medium"),
+        "Período fiscal": st.column_config.TextColumn(width="medium"),
+        "Data de referência": st.column_config.TextColumn(width="medium"),
+        "Origem primária": st.column_config.TextColumn(width="medium"),
+    })
+
+
+def _latest_indicator_rows(rows: list[dict]) -> list[dict]:
+    """Seleciona a data fiscal mais recente de cada métrica no intervalo filtrado."""
+    latest_period = {}
+    for row in rows:
+        code = row["metric_code"]
+        latest_period[code] = max(latest_period.get(code, row["fiscal_period"]),
+                                  row["fiscal_period"])
+    return [row for row in rows if row["fiscal_period"] == latest_period[row["metric_code"]]]
 
 
 def show_indicators(database: Path) -> None:
-    st.header("Indicadores")
+    _intro("DADOS DA FONTE", "Fundamentos OBM", "Métricas publicadas pela OBM, sem cálculos contábeis locais.")
     company = _company_selector(database, "company_indicators")
     if company is None:
         return
     if company["asset_type"] != "equities":
-        st.info("Os fundamentos de companhias são disponibilizados somente para ações.")
+        st.info("Fundamentos OBM estão disponíveis nesta tela somente para ações.")
         return
-    obm_rows = list_obm_fundamentals(database, company["id"])
-    st.subheader("Fundamentos informados pela OBM")
-    if obm_rows:
-        st.dataframe([
-            {"Métrica": row["metric_code"], "Período": row["fiscal_period"],
-             "Valor": row["value"] if row["value"] is not None else "Ausente",
-             "Origem primária": row["upstream_source_code"],
-             "Referência": row["reference_date"], "Fonte": row["source_uri"]}
-            for row in obm_rows
-        ], hide_index=True)
+    rows = list_obm_fundamentals(database, company["id"])
+    if rows:
+        include_missing = st.toggle("Incluir indicadores com valor ausente", value=False,
+                                    key=f"fundamental_include_missing_{company['id']}")
+        if not include_missing:
+            rows = [row for row in rows if row["value"] is not None]
+        if not rows:
+            st.info("Não há indicadores com valor para este ativo. Ative a opção acima para ver "
+                    "os registros sem valor.")
+        else:
+            _show_indicator_groups(rows, company["id"])
     else:
         st.info("Sem fundamentos OBM coletados para esta ação.")
-    st.subheader("Indicadores calculados localmente")
-    dres = [period for period in list_periods(database, company["id"])
-            if period["statement_type"] == "DRE"]
-    if dres:
-        anchor = st.selectbox("DRE para calcular", dres, format_func=_period_label,
-                              key="indicator_period")
-        if st.button("Calcular indicadores para esta DRE"):
-            try:
-                outcome = run_indicators(database, company["ticker"], company["market"],
-                                         anchor["scope"], period_id=anchor["id"])
-                st.success(f"Execução {outcome.run_id} registrada com cinco indicadores.")
-            except (ValueError, OSError, sqlite3.Error) as error:
-                st.error(str(error))
-    else:
-        st.info("A OBM ainda não forneceu uma DRE com contas para cálculo local.")
-
-    runs = indicator_runs(database, company["id"])
-    if not runs:
-        st.info("Nenhuma execução de indicadores disponível.")
-        return
-    run = st.selectbox("Execução registrada", runs,
-                       format_func=lambda row: (
-                           f"#{row['id']} · {row['period_start']} a {row['period_end']} · "
-                           f"{row['scope']} · revisão {row['revision']}"),
-                       key="indicator_run")
-    st.caption(f"Publicado em {run['published_at']} · calculado em {run['run_at']} · "
-               f"modelo {run['model_version']}")
-    st.dataframe([
-        {"Indicador": row["indicator_code"], "Valor": _money(row["value"], row["unit"]),
-         "Unidade": row["unit"], "Fórmula": row["formula"],
-         "Versão": row["formula_version"],
-         "Qualidade": ", ".join(row["quality_flags"]) or "Sem avisos"}
-        for row in indicators_for_run(database, run["id"])
-    ], hide_index=True)
-    with st.expander("Fontes e valores usados"):
-        st.json(analysis_snapshot(database, run["id"]))
-
-
-def _scenario_form(name: str) -> dict[str, str]:
-    fields = {}
-    with st.expander(f"Cenário {SCENARIO_LABELS[name]}", expanded=name == "base"):
-        columns = st.columns(2)
-        for index, (field, label) in enumerate(RATE_FIELDS):
-            fields[field] = columns[index % 2].text_input(
-                f"{label} (%)", key=f"{name}_{field}",
-                help="Use 10 para 10%, ou 0,5 para 0,5%. Sem premissas automáticas.",
-            )
-    return fields
-
-
-def _build_scenarios(raw: dict[str, dict[str, str]]) -> tuple[ScenarioParameters, ...]:
-    scenarios = []
-    for name in SCENARIO_LABELS:
-        values = {field: _rate(raw[name][field], f"{label} do cenário {SCENARIO_LABELS[name]}")
-                  for field, label in RATE_FIELDS}
-        scenarios.append(ScenarioParameters(name, **values))
-    return tuple(scenarios)
-
-
-def _show_valuation_run(database: Path, run_id: int, currency: str) -> None:
-    rows = valuations_for_run(database, run_id)
-    if not rows:
-        return
-    st.subheader(f"Resultado da execução #{run_id}")
-    st.dataframe([
-        {"Cenário": SCENARIO_LABELS.get(row["scenario"], row["scenario"]),
-         "Preço estimado por ação": (_money(row["estimated_price"], currency)
-                                      if row["estimated_price"] is not None else "Indisponível"),
-         "Valor da firma": _money(row["results"].get("enterprise_value"),
-                                 row["assumptions"]["inputs"]["amount_unit"]),
-         "Valor do patrimônio": _money(row["results"].get("equity_value"),
-                                      row["assumptions"]["inputs"]["amount_unit"]),
-         "Margem de segurança": _money(row["results"].get("margin_of_safety"), "RATIO"),
-         "Qualidade": ", ".join(row["quality_flags"]) or "Sem avisos"}
-        for row in rows
-    ], hide_index=True)
-    st.caption("Estimativa dependente das premissas. Margem de segurança aparece apenas com "
-               "cotação armazenada e preço estimado positivo; não é recomendação de compra ou venda.")
-    chosen = st.selectbox("Detalhes do cenário", rows,
-                          format_func=lambda row: SCENARIO_LABELS.get(row["scenario"], row["scenario"]),
-                          key=f"valuation_detail_{run_id}")
-    st.write("Projeções anuais")
-    projections = chosen["results"].get("projections", [])
-    if projections:
-        st.vega_lite_chart([
-            {"year": str(projection["year"]), "fcff_text": projection["fcff"]}
-            for projection in projections
-        ], {
-            "transform": [{"calculate": "toNumber(datum.fcff_text)", "as": "fcff"}],
-            "mark": {"type": "line", "point": True},
-            "encoding": {
-                "x": {"field": "year", "type": "ordinal", "title": "Ano projetado"},
-                "y": {"field": "fcff", "type": "quantitative",
-                      "title": f"FCFF ({chosen['assumptions']['inputs']['amount_unit']})"},
-                "tooltip": [{"field": "year", "type": "ordinal"},
-                            {"field": "fcff", "type": "quantitative"}],
-            },
-        }, alt=f"Projeção anual de FCFF do cenário {chosen['scenario']}")
-    st.dataframe([
-        {"Ano": projection["year"],
-         "Receita": _money(projection["revenue"], chosen["assumptions"]["inputs"]["amount_unit"]),
-         "EBIT": _money(projection["ebit"], chosen["assumptions"]["inputs"]["amount_unit"]),
-         "Impostos": _money(projection["cash_tax"], chosen["assumptions"]["inputs"]["amount_unit"]),
-         "Depreciação": _money(projection["depreciation"], chosen["assumptions"]["inputs"]["amount_unit"]),
-         "CAPEX": _money(projection["capex"], chosen["assumptions"]["inputs"]["amount_unit"]),
-         "Δ capital de giro": _money(projection["change_in_working_capital"],
-                                     chosen["assumptions"]["inputs"]["amount_unit"]),
-         "FCFF": _money(projection["fcff"], chosen["assumptions"]["inputs"]["amount_unit"])}
-        for projection in projections
-    ], hide_index=True)
-    base = next((row for row in rows if row["scenario"] == "base"), None)
-    if base and base["results"].get("sensitivity"):
-        st.write("Sensibilidade do preço estimado: WACC × crescimento terminal")
-        cells = base["results"]["sensitivity"]
-        waccs = list(dict.fromkeys(cell["wacc"] for cell in cells))
-        growths = list(dict.fromkeys(cell["terminal_growth"] for cell in cells))
-        prices = {(cell["wacc"], cell["terminal_growth"]): cell["estimated_price"]
-                  for cell in cells}
-        matrix = []
-        for wacc in waccs:
-            row = {"WACC": _money(wacc, "RATIO")}
-            for growth in growths:
-                price = prices[(wacc, growth)]
-                row[f"g {_money(growth, 'RATIO')}"] = (
-                    _money(price, currency) if price is not None else "Inválido"
-                )
-            matrix.append(row)
-        st.dataframe(matrix, hide_index=True)
-    with st.expander("Premissas, fontes e limites"):
-        st.json(analysis_snapshot(database, run_id))
-
-
-def _valuation_history(database: Path, company: dict, new_run_id: int | None = None) -> None:
-    runs = valuation_runs(database, company["id"])
-    if not runs:
-        st.info("Nenhuma execução de valuation registrada para esta empresa.")
-        return
-    options = {run["id"]: run for run in runs}
-    run_id = st.selectbox("Execução de valuation", list(options),
-                          index=list(options).index(new_run_id) if new_run_id in options else 0,
-                          format_func=lambda identifier: (
-                              f"#{identifier} · {options[identifier]['as_of_date']} · "
-                              f"{options[identifier]['model_version']}"), key="valuation_run")
-    _show_valuation_run(database, run_id, company["currency"])
-
-
-def show_valuation(database: Path) -> None:
-    st.header("Valuation por DCF")
-    company = _company_selector(database, "company_valuation")
-    if company is None:
-        return
-    if company["asset_type"] != "equities":
-        st.info("Este DCF foi definido para empresas não financeiras, não para esta classe de ativo.")
-        return
-    dres = [period for period in list_periods(database, company["id"])
-            if period["statement_type"] == "DRE"]
-    if not dres:
-        st.info("O DCF exige uma DRE com contas obtidas pela OBM.")
-        _valuation_history(database, company)
-        return
-    period = st.selectbox("DRE-base", dres, format_func=_period_label, key="valuation_period")
-    as_of_date = st.date_input("Data de referência", value=date.today(), key="valuation_date")
-    if isinstance(as_of_date, tuple):
-        st.error("Escolha uma única data de referência.")
-        return
-    try:
-        observed, snapshot = preview_inputs(database, company["ticker"], company["market"],
-                                            period["id"], as_of_date)
-    except (ValueError, OSError, sqlite3.Error) as error:
-        st.warning(str(error))
-        if st.button("Calcular indicadores desta DRE"):
-            try:
-                run_indicators(database, company["ticker"], company["market"],
-                               period["scope"], period_id=period["id"])
-                st.rerun()
-            except (ValueError, OSError, sqlite3.Error) as calculation_error:
-                st.error(str(calculation_error))
-        _valuation_history(database, company)
-        return
-    first, second, third = st.columns(3)
-    first.metric("Receita-base observada", _money(observed.base_revenue, observed.amount_unit))
-    second.metric("Dívida líquida calculada", _money(observed.net_debt, observed.amount_unit))
-    third.metric("Última cotação até a data", _money(observed.market_price, observed.currency))
-    st.caption(f"Receita: {snapshot['revenue']['source_uri']} · publicação {period['published_at']} "
-               f"· revisão {period['revision']}")
-    if snapshot["market_price"]:
-        st.caption(f"Cotação de {snapshot['market_price']['date']}: "
-                   f"{snapshot['market_price']['source_uri']}")
-    else:
-        st.info("Sem cotação até a data de referência; a margem de segurança ficará ausente.")
-    st.info("Informe a quantidade absoluta de ações diluídas e todas as taxas dos três cenários. "
-            "As taxas são percentuais; 10 significa 10%. Nenhuma premissa financeira é preenchida automaticamente.")
-    with st.form("valuation_form"):
-        shares_text = st.text_input("Ações diluídas (quantidade absoluta, sem separador de milhar)")
-        shares_source = st.text_input("URI OBM da quantidade de ações diluídas",
-                                      help="Informe a URL da resposta OBM que forneceu a quantidade.")
-        years = st.number_input("Anos de projeção", min_value=1, max_value=10, value=5, step=1)
-        raw = {name: _scenario_form(name) for name in SCENARIO_LABELS}
-        submitted = st.form_submit_button("Calcular e registrar os cenários")
-    new_run_id = None
-    if submitted:
+    st.caption("Os valores são arredondados para até 2 casas decimais apenas na tela; "
+               "a precisão original permanece no SQLite. Os códigos conhecidos têm nomes "
+               "em português; sem unidade validada, as métricas não são comparadas em gráficos.")
+    if st.button("Atualizar fundamentos", disabled=not (collector_available() and api_key_available())):
         try:
-            shares = _decimal(shares_text)
-            scenarios = _build_scenarios(raw)
-            wacc_values, terminal_values = default_sensitivity_axes(scenarios[1])
-            request = ValuationRequest(
-                company["ticker"], company["market"], period["id"], as_of_date,
-                shares, int(years), scenarios, wacc_values, terminal_values,
-                shares_source,
-            )
-            new_run_id = run_valuation(database, request).run_id
-            st.success(f"Três cenários registrados na execução #{new_run_id}.")
-        except (ValueError, OSError, sqlite3.Error) as error:
+            with st.spinner("Coletando fundamentos da OBM..."):
+                result = collect_fundamentals(database, company["ticker"])
+            st.session_state["notice"] = result
+            st.rerun()
+        except CollectorError as error:
             st.error(str(error))
-    _valuation_history(database, company, new_run_id)
 
 
-def show_comparison(database: Path) -> None:
-    st.header("Comparador de empresas")
-    companies = [company for company in list_companies(database)
-                 if company["asset_type"] == "equities" and company["sector"]]
-    sectors = sorted({company["sector"] for company in companies})
-    if not sectors:
-        st.info("Colete ações com setor informado pela OBM para comparar.")
-        return
-    sector = st.selectbox("Setor", sectors)
-    matching = {company["id"]: company for company in companies if company["sector"] == sector}
-    selected = st.multiselect("Empresas do mesmo setor", list(matching),
-                              format_func=lambda identifier: (
-                                  f"{matching[identifier]['ticker']}/{matching[identifier]['market']}"))
-    if len(selected) < 2:
-        st.info("Selecione pelo menos duas empresas do mesmo setor.")
-        return
-    currencies = {matching[identifier]["currency"] for identifier in selected}
-    if len(currencies) > 1:
-        st.warning("Moedas diferentes: compare somente indicadores adimensionais, como margens.")
-    period_options = sorted({
-        (period["period_start"], period["period_end"], period["scope"])
-        for identifier in selected for period in list_periods(database, identifier)
-        if period["statement_type"] == "DRE"
-    }, reverse=True)
-    if not period_options:
-        st.info("As empresas selecionadas não têm DRE importada.")
-        return
-    start, end, scope = st.selectbox(
-        "Intervalo comparável", period_options,
-        format_func=lambda item: f"{item[0]} a {item[1]} · {item[2]}",
-    )
-    rows = compare_indicators(database, selected, start, end, scope)
-    st.dataframe([
-        {"Empresa": f"{row['ticker']}/{row['market']}",
-         "Indicador": row.get("indicator_code", "—"),
-         "Valor": _money(row.get("value"), row.get("unit")),
-         "Unidade": row.get("unit", "—"),
-         "Publicação": row.get("published_at", "—"),
-         "Revisão": row.get("revision", "—"),
-         "Versão da fórmula": row.get("formula_version", "—"),
-         "Qualidade": ", ".join(row.get("quality_flags", [])) or "Sem avisos",
-         "Estado": row["status"]}
-        for row in rows
-    ], hide_index=True)
-    st.caption("A comparação usa exatamente o mesmo intervalo e escopo da DRE. "
-               "Valores monetários absolutos dependem do porte e da unidade da empresa.")
+def _show_indicator_groups(rows: list[dict], company_id: int) -> None:
+    available_codes = {row["metric_code"] for row in rows}
+    main_codes = available_codes & set(MAIN_INDICATORS)
+    additional_codes = available_codes - main_codes
+    group_options = [group for group in INDICATOR_GROUPS
+                     if group_codes(group, additional_codes)]
+    if group_codes(OTHER_GROUP, additional_codes):
+        group_options.append(OTHER_GROUP)
+
+    group_key = f"fundamental_groups_{company_id}"
+    individual_key = f"fundamental_individuals_{company_id}"
+    if group_key in st.session_state:
+        st.session_state[group_key] = [group for group in st.session_state[group_key]
+                                       if group in group_options]
+    if individual_key in st.session_state:
+        st.session_state[individual_key] = [code for code in st.session_state[individual_key]
+                                            if code in additional_codes]
+
+    granularity = st.radio("Filtrar por período fiscal", ("Todos", "Ano", "Mês"),
+                           horizontal=True, key=f"fundamental_granularity_{company_id}")
+    if granularity != "Todos":
+        length = 4 if granularity == "Ano" else 7
+        periods = sorted({row["fiscal_period"][:length] for row in rows}, reverse=True)
+        period = st.selectbox(
+            "Ano fiscal" if granularity == "Ano" else "Mês fiscal", periods,
+            format_func=(lambda item: item if granularity == "Ano" else f"{item[5:7]}/{item[:4]}"),
+            key=f"fundamental_period_{company_id}_{granularity}",
+        )
+        rows = [row for row in rows if row["fiscal_period"][:length] == period]
+        if granularity == "Ano":
+            show_all_periods = st.toggle("Mostrar todos os períodos do ano", value=False,
+                                         key=f"fundamental_all_periods_{company_id}")
+            if show_all_periods:
+                st.caption("O mesmo indicador pode aparecer em várias datas do ano. "
+                           "Use a coluna Período fiscal para distinguir os registros.")
+            else:
+                rows = _latest_indicator_rows(rows)
+                st.caption("Um registro por indicador: o período fiscal mais recente disponível "
+                           "no ano. A data exata aparece na coluna Período fiscal.")
+        else:
+            st.caption("O filtro reúne todas as datas fiscais do mês selecionado.")
+    else:
+        st.caption("Todos os períodos fiscais estão incluídos. Um indicador pode aparecer "
+                   "várias vezes, em datas diferentes.")
+
+    st.subheader("Principais")
+    _indicator_table(rows, main_codes)
+    if additional_codes:
+        st.caption("Adicione grupos ou indicadores individuais. Cada métrica aparece uma vez, "
+                   "com prioridade para a seção Principais.")
+        with st.container(border=True):
+            selected_groups = st.multiselect("Adicionar grupos", group_options, key=group_key)
+            selected_individuals = st.multiselect(
+                "Adicionar indicadores individuais",
+                sorted(additional_codes, key=lambda code: _indicator_name(code).casefold()),
+                format_func=_indicator_name, key=individual_key,
+            )
+        displayed = set(main_codes)
+        for group in selected_groups:
+            codes = group_codes(group, additional_codes) - displayed
+            if codes:
+                st.subheader(group)
+                _indicator_table(rows, codes)
+                displayed.update(codes)
+        individual_codes = set(selected_individuals) - displayed
+        if individual_codes:
+            st.subheader("Indicadores individuais")
+            _indicator_table(rows, individual_codes)
+    else:
+        st.caption("Não há outros indicadores disponíveis para este ativo.")
 
 
 def show_watchlist(database: Path) -> None:
-    st.header("Watchlist")
+    _intro("ACOMPANHAMENTO", "Watchlist", "Organize os ativos que você já coletou.")
     companies = list_companies(database)
     if companies:
         by_id = {company["id"]: company for company in companies}
-        with st.form("watchlist_form"):
-            company_id = st.selectbox("Adicionar ou atualizar empresa", list(by_id),
+        with st.container(border=True), st.form("watchlist_form", border=False):
+            company_id = st.selectbox("Ativo", list(by_id),
                                       format_func=lambda identifier: (
-                                          f"{by_id[identifier]['ticker']}/{by_id[identifier]['market']}"))
+                                          f"{by_id[identifier]['ticker']} · {by_id[identifier]['name']}"))
             note = st.text_area("Nota pessoal", max_chars=500)
-            submitted = st.form_submit_button("Salvar na watchlist")
+            submitted = st.form_submit_button("Salvar na watchlist", type="primary")
         if submitted:
             try:
                 add_to_watchlist(database, company_id, note)
@@ -496,51 +513,65 @@ def show_watchlist(database: Path) -> None:
                 st.error(str(error))
     watched = list_watchlist(database)
     if not watched:
-        st.info("Nenhuma empresa acompanhada ainda.")
+        st.info("Nenhum ativo acompanhado ainda.")
     for item in watched:
-        left, right = st.columns([4, 1])
-        left.markdown(f"**{item['ticker']}/{item['market']} — {item['name']}**")
-        left.caption(item["note"] or "Sem nota")
-        if right.button("Remover", key=f"remove_{item['company_id']}"):
-            remove_from_watchlist(database, item["company_id"])
-            st.rerun()
+        with st.container(border=True):
+            left, right = st.columns([4, 1])
+            left.markdown(f"**{item['ticker']}/{item['market']} · {item['name']}**")
+            left.caption(item["note"] or "Sem nota")
+            if right.button("Remover", key=f"remove_{item['company_id']}"):
+                remove_from_watchlist(database, item["company_id"])
+                st.rerun()
 
 
 def show_logs(database: Path) -> None:
-    st.header("Atualizações e logs")
+    _intro("PROVENIÊNCIA", "Atualizações e logs", "Confira o resultado e a origem das coletas pela OBM.")
     logs = import_logs(database)
-    if not logs:
-        st.info("Ainda não há importações registradas.")
-        return
-    st.dataframe(logs, hide_index=True)
-    st.caption("A atualização automática coordenada e o backup pertencem ao MVP 6.")
+    if logs:
+        st.dataframe(logs, hide_index=True, width="stretch", row_height=44)
+    else:
+        st.info("Ainda não há coletas registradas.")
 
 
 def main() -> None:
-    st.set_page_config(page_title="Análise fundamentalista", page_icon="📊", layout="wide")
-    st.title("Análise fundamentalista")
-    st.sidebar.header("Banco local")
+    st.set_page_config(page_title="Análise de ativos B3", page_icon="▦", layout="wide")
+    st.markdown(f"<style>{(ROOT / 'interface/styles.css').read_text(encoding='utf-8')}</style>",
+                unsafe_allow_html=True)
+    st.sidebar.markdown("## Análise B3")
+    st.sidebar.caption("Cotações e fundamentos · Fonte OBM")
+    st.sidebar.divider()
     database_text = st.sidebar.text_input("Caminho do SQLite", value=str(DEFAULT_DATABASE))
     database = Path(database_text).expanduser()
+    st.sidebar.caption("Dados de mercado somente da API OBM.")
     if not database.is_file():
-        st.info("Crie o banco com `init-db` e colete um ticker B3 pela OBM. Veja o README.")
+        _intro("INÍCIO", "Prepare seu banco local", "Os dados da API serão guardados no SQLite antes da análise.")
+        if collector_available():
+            if st.button("Criar banco SQLite", type="primary"):
+                try:
+                    initialize_database(database)
+                    st.rerun()
+                except CollectorError as error:
+                    st.error(str(error))
+        else:
+            st.info("Prepare o coletor na raiz do projeto: mise exec -- gradle -p java-collector installDist")
         return
     if not _schema_ready(database):
-        st.warning("O banco precisa das migrações até V007. Execute `init-db` no coletor Java "
-                   "com este banco e o diretório `database/migrations`.")
+        st.warning("Banco incompatível. Crie um banco novo com init-db <banco.db> no coletor Java.")
         return
     pages = {
         "Visão geral": show_overview,
         "Ativos": show_companies,
         "Indicadores": show_indicators,
-        "Valuation": show_valuation,
-        "Comparador": show_comparison,
         "Watchlist": show_watchlist,
         "Atualizações e logs": show_logs,
     }
-    selected = st.sidebar.radio("Seção", list(pages))
+    selected_page = st.sidebar.radio("Seção", list(pages))
+    st.sidebar.divider()
+    st.sidebar.caption("Cotações armazenadas. Não são preços em tempo real.")
+    if notice := st.session_state.pop("notice", None):
+        st.success(notice)
     try:
-        pages[selected](database)
+        pages[selected_page](database)
     except (OSError, sqlite3.Error, ValueError) as error:
         st.error(f"Não foi possível consultar o banco: {error}")
 

@@ -9,7 +9,7 @@ from analyzer.analytics.price_statistics import summarize_prices
 from analyzer.database.reader import MarketPrice, list_market_prices
 
 
-MIGRATIONS = Path(__file__).resolve().parents[2] / "database/migrations"
+SCHEMA = (Path(__file__).resolve().parents[2] / "java-collector/src/main/resources/schema.sql")
 
 
 def sample_price(day: str, close: str, high: str | None, currency: str = "BRL") -> MarketPrice:
@@ -22,25 +22,26 @@ def test_reader_chooses_newest_snapshot_per_day_and_preserves_decimals(tmp_path)
     database = tmp_path / "prices.db"
     with sqlite3.connect(database) as connection:
         connection.execute("PRAGMA foreign_keys = ON")
-        for migration in ("V001__initial.sql", "V002__import_request_uri.sql", "V003__market_price_high.sql"):
-            connection.executescript((MIGRATIONS / migration).read_text(encoding="utf-8"))
-        connection.execute(
-            "INSERT INTO companies(ticker, market, name, sector, currency) VALUES ('WEGE3', 'B3', 'WEG', 'Industrial', 'BRL')"
-        )
+        connection.executescript(SCHEMA.read_text(encoding="utf-8"))
         connection.executemany(
             "INSERT INTO data_sources(provider, source_uri, collected_at, checksum) VALUES ('obm', ?, ?, ?)",
             [
+                ("https://api.obm.com.br/v1/equities/WEGE3", "2026-01-05T11:00:00Z", "detail"),
                 ("https://api.obm.com.br/v1/equities/WEGE3/prices?page=1", "2026-01-05T12:00:00Z", "old"),
                 ("https://api.obm.com.br/v1/equities/WEGE3/prices?page=2", "2026-01-05T12:00:00.100Z", "new"),
             ],
+        )
+        connection.execute(
+            "INSERT INTO companies(ticker, market, name, sector, currency, asset_type, source_id) "
+            "VALUES ('WEGE3', 'B3', 'WEG', 'Industrial', 'BRL', 'equities', 1)"
         )
         connection.executemany(
             "INSERT INTO market_prices(company_id, price_date, close, high, currency, source_id) "
             "VALUES (1, ?, ?, ?, 'BRL', ?)",
             [
-                ("2026-01-02", "10.00", "10.20", 1),
-                ("2026-01-02", "11.001", "11.500", 2),
-                ("2026-01-05", "12.00", None, 2),
+                ("2026-01-02", "10.00", "10.20", 2),
+                ("2026-01-02", "11.001", "11.500", 3),
+                ("2026-01-05", "12.00", None, 3),
             ],
         )
 

@@ -1,0 +1,47 @@
+.block-container {
+    max-width: 1460px;
+    padding-top: 2.25rem;
+    padding-bottom: 4rem;
+}
+
+[data-testid="stSidebar"] {
+    background: #fff;
+    border-right: 1px solid #e5e7eb;
+}
+
+h1, h2, h3 {
+    letter-spacing: -0.025em;
+}
+
+h1 { font-size: 2rem; }
+
+[data-testid="stMetric"] {
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    border-radius: 12px;
+    padding: 1.1rem 1.25rem;
+}
+
+div[data-testid="stVerticalBlockBorderWrapper"] > div {
+    border-color: #e5e7eb;
+}
+
+.eyebrow {
+    color: #64748b;
+    font-size: 0.77rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    margin-bottom: .5rem;
+}
+
+.page-intro {
+    color: #64748b;
+    margin-top: -.5rem;
+    margin-bottom: 1.75rem;
+}
+
+.source-note {
+    color: #64748b;
+    font-size: .85rem;
+}

@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 
 public final class ObmCompanyParser {
     private final JsonMapper mapper = new JsonMapper();
@@ -31,6 +33,43 @@ public final class ObmCompanyParser {
         }
         return found;
     }
+
+    public SearchPage parseSearchPage(byte[] json, int requestedPage, int requestedSize)
+            throws IOException {
+        JsonNode root = mapper.readTree(json);
+        JsonNode data = root == null ? null : root.path("data");
+        JsonNode meta = root == null ? null : root.path("meta");
+        if (data == null || !data.isArray() || meta == null
+                || !meta.path("page").canConvertToInt()
+                || meta.path("page").intValue() != requestedPage
+                || !meta.path("page_size").canConvertToInt()
+                || meta.path("page_size").intValue() != requestedSize
+                || !meta.path("total").canConvertToInt() || meta.path("total").intValue() < 0
+                || data.size() > requestedSize) {
+            throw new IllegalArgumentException("Página de busca da OBM inválida");
+        }
+        List<SearchResult> results = new ArrayList<>();
+        for (JsonNode item : data) {
+            String ticker = item.path("identifier").asText("").trim();
+            String name = item.path("name").asText("").trim();
+            String typeCode = item.path("type").asText("");
+            if (!ticker.matches("[A-Z0-9]{4,12}") || name.isEmpty()) {
+                continue;
+            }
+            for (AssetType type : AssetType.values()) {
+                if (type.path().equals(typeCode)) {
+                    results.add(new SearchResult(ticker, name, type.path()));
+                    break;
+                }
+            }
+        }
+        return new SearchPage(List.copyOf(results), requestedPage, requestedSize,
+                meta.path("total").intValue());
+    }
+
+    public record SearchResult(String ticker, String name, String type) {}
+
+    public record SearchPage(List<SearchResult> results, int page, int pageSize, int total) {}
 
     public Company parseDetail(byte[] json, String ticker, AssetType type) throws IOException {
         JsonNode root = mapper.readTree(json);

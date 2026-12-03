@@ -1,7 +1,7 @@
 package app.analise.fundamentalista.collector.modules.marketprice.service;
 
 import app.analise.fundamentalista.collector.config.SqliteConnection;
-import app.analise.fundamentalista.collector.migration.service.MigrationService;
+import app.analise.fundamentalista.collector.config.SchemaInitializer;
 import app.analise.fundamentalista.collector.modules.company.model.AssetType;
 import app.analise.fundamentalista.collector.modules.datasource.service.ObmHistoricalClient;
 import com.sun.net.httpserver.HttpExchange;
@@ -218,7 +218,7 @@ class MarketPriceCollectionServiceTest {
 
     private Path initializedDatabase() throws Exception {
         Path database = temporary.resolve("prices.db");
-        new MigrationService().apply(database, Path.of("..", "database", "migrations"));
+        new SchemaInitializer().initialize(database);
         return database;
     }
 

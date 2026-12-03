@@ -9,6 +9,7 @@ Na raiz do projeto, com `mise` instalado:
 ```bash
 mise install --locked java python gradle
 mise exec -- python -m pip install -e './python-analyzer[dev,ui]'
+mise exec -- gradle -p java-collector installDist
 ```
 
 O [mise.toml](mise.toml) e o `mise.lock` fixam Java, Python e Gradle. A primeira instalação exige internet. A chave da OBM deve estar em `OBM_API_KEY`; você pode guardá-la em `.env` local, ignorado pelo Git, com permissão `600`. O arquivo deve conter `OBM_API_KEY=<sua-chave>`. Nunca passe a chave como argumento do coletor.
@@ -18,7 +19,7 @@ O [mise.toml](mise.toml) e o `mise.lock` fixam Java, Python e Gradle. A primeira
 Os comandos abaixo são executados na raiz do projeto. Substitua `WEGE3` por qualquer **ação, BDR, FII ou ETF** listado pela OBM e ajuste as datas. O ticker não precisa estar previamente cadastrado.
 
 ```bash
-mise exec -- gradle -p java-collector run --args="init-db ../data/obm.db ../database/migrations"
+mise exec -- gradle -p java-collector run --args="init-db ../data/obm.db"
 set -a
 . ./.env
 set +a
@@ -43,7 +44,7 @@ sqlite3 -header -column data/obm.db \
 mise exec -- streamlit run interface/app.py --server.address 127.0.0.1
 ```
 
-O banco padrão da interface é `data/obm.db`. Para resumir preços no terminal, execute em `python-analyzer/`:
+O banco padrão da interface é `data/obm.db`. Se ele não existir, a própria tela oferece **Criar banco SQLite**. Na seção **Ativos**, pesquise por nome ou ticker, selecione o resultado e colete um intervalo; o botão usa o executável Java criado por `installDist`. A interface lê `OBM_API_KEY` do ambiente ou do `.env` local. Os gráficos ECharts mostram preços armazenados em janelas de 5 ou 10 anos, com comparação anual e seleção da base bruta ou ajustada. Na seção **Indicadores**, os principais aparecem primeiro; adicione grupos temáticos ou métricas individuais, filtre por ano ou mês fiscal e, se desejar, inclua os valores ausentes. O filtro por ano mostra inicialmente o período mais recente de cada indicador, com opção para ver todos os períodos desse ano. Os valores exibidos têm no máximo duas casas decimais, mantendo a precisão original no banco. Para resumir preços no terminal, execute em `python-analyzer/`:
 
 ```bash
 mise exec -- python -m analyzer.analytics ../data/obm.db WEGE3 --period month
@@ -52,7 +53,9 @@ mise exec -- python -m analyzer.analytics ../data/obm.db WEGE3 --period month
 ## Limites atuais
 
 - O histórico disponível varia por ticker. Um período solicitado pode ter dias sem negociação; o aplicativo não cria preços artificiais.
-- A OBM oferece demonstrativos e indicadores para ações. Em WEGE3/2025, a rota de demonstrativos retornou metadados, porém **nenhuma linha contábil**. Por isso os cinco indicadores locais e o DCF permanecem indisponíveis para esse período em um banco novo; a interface mostra os fundamentos publicados pela OBM separadamente. Não há fallback para arquivos ou outra API.
-- A lógica de cálculo local e o esquema de demonstrativos foram mantidos para quando a OBM fornecer contas verificáveis. O antigo comando de importação de TSV/CSV e seus dados de exemplo foram removidos.
+- A coleta implementada guarda cadastro, preços e, para ações, fundamentos publicados pela OBM. O Python calcula médias e máximas dos preços armazenados. A busca por nome e os gráficos de 5 a 10 anos estão na interface. Uma coleta longa bloqueia a tela até o coletor terminar; ela pode levar minutos e consumir a cota da API.
+- O esquema inicial está em `java-collector/src/main/resources/schema.sql`. Não há migrações automáticas. Se um banco antigo for incompatível, crie outro arquivo com `init-db <banco.db>`; os arquivos antigos não são apagados.
 
 Veja o [estado do projeto](docs/estado-do-projeto.md) antes de iniciar uma nova etapa. Os bancos em `data/*.db` são locais e ignorados pelo Git.
+
+Veja as [regras de pesquisa e histórico](docs/tela-historico-ativos.md) para interpretar janelas parciais e bases de preço.

@@ -7,7 +7,7 @@ A OBM é a [única fonte externa do projeto](fonte-unica-obm.md). O coletor Java
 Na raiz do projeto:
 
 ```bash
-mise exec -- gradle -p java-collector run --args="init-db ../data/obm.db ../database/migrations"
+mise exec -- gradle -p java-collector run --args="init-db ../data/obm.db"
 set -a
 . ./.env
 set +a
@@ -21,7 +21,7 @@ mise exec -- gradle -p java-collector run --args="collect-fundamentals ../data/o
 
 - `companies`: ticker, nome, classe, setor quando fornecido e URI/checksum do cadastro. Setor ausente fica vazio; não é inventado.
 - `market_prices`: fechamento bruto `close_unadjusted` em `close`, fechamento ajustado OBM `close` em `adjusted_close` e máxima bruta em `high`. `close` e `high` ficam na mesma base; nenhum valor ausente é preenchido com outro tipo de preço. [Definição da OBM](https://api.obm.com.br/docs/tag/a%C3%A7%C3%B5es/get-v1-equities-ticker-prices).
-- `obm_fundamentals`: séries `metric_code`, `fiscal_period` e `value` exatamente como devolvidas em [`/fundamentals`](https://api.obm.com.br/docs/tag/a%C3%A7%C3%B5es/get-v1-equities-ticker-fundamentals), com origem primária e `reference_date`. São indicadores **calculados pela OBM**, sem equivalência automática com fórmulas locais.
+- `obm_fundamentals`: séries `metric_code`, `fiscal_period` e `value` exatamente como devolvidas em [`/fundamentals`](https://api.obm.com.br/docs/tag/a%C3%A7%C3%B5es/get-v1-equities-ticker-fundamentals), com origem primária e `reference_date`. São indicadores **calculados pela OBM**.
 - `data_sources` e `import_logs`: URI sem chave, SHA-256 do JSON, coleta, sucesso, quantidade e erros. Respostas revistas são preservadas como novas observações.
 
 O coletor valida as páginas, a contagem `meta.total`, as datas e duplicatas antes de gravar a coleta em uma transação. Faz pausa de 6,5 segundos entre chamadas e respeita `Retry-After` após HTTP 429. O [plano Free publicado](https://obm.com.br/api/planos) tem limites de 10 chamadas/minuto, 200/dia e 3.000/mês. Consultas longas podem demorar; o histórico varia por ticker.
@@ -39,6 +39,6 @@ No `python-analyzer/`, use `mise exec -- python -m analyzer.analytics ../data/ob
 
 Em 30/11/2026, WEGE3 tinha 1.248 pregões coletados entre 30/11/2021 e 30/11/2026 e a API informou 2.709 pregões no intervalo iniciado em 2016. Esse resultado não garante a mesma cobertura para outros ativos.
 
-## Demonstrações detalhadas
+## Limite atual
 
-A OBM publica `/statements` para ações, mas a resposta verificada de WEGE3/2025 veio com `lines: []`. Por isso o projeto **não importa contas contábeis dessa rota hoje**. Indicadores locais e DCF dependentes dessas contas permanecem indisponíveis em um banco criado apenas pela OBM. O aplicativo mostra as métricas de `/fundamentals` com a identificação da OBM e não recorre a TSV, CSV, ZIP ou outras APIs.
+O coletor grava apenas cadastro, preços e fundamentos de ações recebidos da OBM. A rota `/statements` não é processada. A interface mostra as métricas de `/fundamentals` com a identificação da OBM e não recorre a arquivos ou outras APIs. O SQLite é criado a partir de um esquema inicial único, sem migrações automáticas; bancos antigos incompatíveis exigem um novo arquivo.

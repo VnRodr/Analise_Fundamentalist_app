@@ -44,6 +44,7 @@
 3. Adicione testes quando verificarem uma regra de cálculo, integridade de dados, coleta ou contrato entre módulos. Use casos nulos, negativos e revisões quando forem relevantes.
 4. Execute as verificações relacionadas à mudança. Para Java: em `java-collector`, `mise exec -- gradle test`. Para Python: em `python-analyzer`, `mise exec -- python -m pytest`. Se alterar o contrato SQLite, verifique o fluxo Java → SQLite → Python com banco temporário.
 5. Entregue um resumo do que foi feito, dos testes executados e do que permaneceu sem validação. Não declare um fluxo concluído se não conseguiu executá-lo.
+6. Ao final de tudo documente o que foi feito, mas apenas no final. Não documente durante a implementação do código.
 
 ## Interface
 

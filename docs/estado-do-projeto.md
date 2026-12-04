@@ -1,6 +1,6 @@
 # Estado do projeto
 
-Atualizado em 02/12/2026. A [política de fonte única](fonte-unica-obm.md) governa toda coleta de dados observados.
+Atualizado em 03/12/2026. A [política de fonte única](fonte-unica-obm.md) governa toda coleta de dados observados.
 
 ## Fluxo atual
 
@@ -10,8 +10,8 @@ Atualizado em 02/12/2026. A [política de fonte única](fonte-unica-obm.md) gove
 | --- | --- |
 | Banco SQLite | Esquema inicial único em `java-collector/src/main/resources/schema.sql`, com cadastro, preços, fundamentos OBM, logs e watchlist. Sem migrações automáticas. |
 | Coleta OBM | Cadastro e preços para ações, BDRs, FIIs e ETFs; fundamentos para ações. Consulte [coleta OBM](coleta-obm.md). |
-| Análise local | Médias e máximas de preços por período e consulta de cobertura histórica. |
-| Interface | Busca por nome/ticker, coleta pela CLI Java, histórico de 5 ou 10 anos em ECharts, comparação anual, fundamentos OBM, watchlist e logs. Consulte [MVP 5](interface-mvp5.md). |
+| Análise local | Médias e máximas de preços por período, cobertura histórica e número de Graham quando há múltiplos e cotação compatíveis. |
+| Interface | Busca por nome/ticker, coleta pela CLI Java, histórico de 5 ou 10 anos em ECharts, comparação anual, indicadores principais em cartões, tabela histórica com rolagem, página de preço justo, watchlist e logs. Consulte [MVP 5](interface-mvp5.md). |
 | MVP 6 | Atualização coordenada, backup e restauração ainda pendentes. |
 
 O importador manual, os dados tabulares de exemplo, o piloto preparado da CVM, os cálculos contábeis locais e as migrações SQLite foram removidos. Bancos locais antigos não são apagados, mas um banco com esquema incompatível não pode ser usado diretamente. Crie um novo arquivo conforme o [README](../README.md).

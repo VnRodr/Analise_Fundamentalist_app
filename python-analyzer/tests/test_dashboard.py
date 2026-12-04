@@ -1,4 +1,5 @@
 import sqlite3
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -64,7 +65,7 @@ def test_streamlit_pages_render_obm_database(tmp_path):
     app = AppTest.from_file(ROOT / "interface" / "app.py").run()
     app.text_input[0].input(str(database)).run()
     assert not app.exception and not app.error
-    for section in ("Ativos", "Indicadores", "Watchlist", "Atualizações e logs"):
+    for section in ("Ativos", "Indicadores", "Preço justo", "Watchlist", "Atualizações e logs"):
         next(radio for radio in app.radio if radio.label == "Seção").set_value(section).run()
         assert not app.exception and not app.error, section
 
@@ -90,7 +91,7 @@ def test_indicator_values_and_period_filters(tmp_path):
         connection.executemany(
             "INSERT INTO obm_fundamentals(company_id, metric_code, fiscal_period, value, "
             "upstream_source_code, source_id) VALUES (1, 'net_margin', ?, ?, 'cvm', 3)",
-            [("2025-06-30", "2.456"), ("2024-12-31", "1.235")],
+            [("2025-06-30", "0.02456"), ("2024-12-31", "0.01235")],
         )
         connection.execute(
             "INSERT INTO obm_fundamentals(company_id, metric_code, fiscal_period, value, "
@@ -104,7 +105,7 @@ def test_indicator_values_and_period_filters(tmp_path):
     next(field for field in app.selectbox if field.label == "Ano fiscal").select("2024").run()
     assert app.dataframe[0].value["Período fiscal"].tolist() == ["2024-12-31"]
     assert app.dataframe[0].value["Indicador"].tolist() == ["Margem líquida"]
-    assert app.dataframe[0].value["Valor"].tolist() == ["1,24"]
+    assert app.dataframe[0].value["Valor"].tolist() == ["1,24%"]
     assert "Fonte" not in app.dataframe[0].value.columns
     next(field for field in app.selectbox if field.label == "Ano fiscal").select("2025").run()
     annual = app.dataframe[0].value
@@ -120,7 +121,7 @@ def test_indicator_values_and_period_filters(tmp_path):
     next(field for field in app.selectbox if field.label == "Mês fiscal").select("2025-06").run()
     monthly = app.dataframe[0].value
     assert monthly["Período fiscal"].tolist() == ["2025-06-30", "2025-06-30"]
-    assert monthly.set_index("Indicador").loc["Margem líquida", "Valor"] == "2,46"
+    assert monthly.set_index("Indicador").loc["Margem líquida", "Valor"] == "2,46%"
     assert not app.exception and not app.error
 
 
@@ -146,33 +147,54 @@ def test_indicator_groups_individual_selection_and_missing_values(tmp_path):
             [("current_ratio", "1.5"), ("gross_margin", "0.23"),
              ("unknown_metric", "7"), ("net_debt_ebitda", None), ("gross_debt", None)],
         )
+        connection.execute(
+            "INSERT INTO obm_fundamentals(company_id, metric_code, fiscal_period, value, "
+            "upstream_source_code, source_id) "
+            "VALUES (1, 'net_margin', '2024-12-31', '0.12', 'cvm', 3)"
+        )
 
     app = AppTest.from_file(ROOT / "interface" / "app.py").run()
     next(field for field in app.text_input if field.label == "Caminho do SQLite").input(str(database)).run()
     next(radio for radio in app.radio if radio.label == "Seção").set_value("Indicadores").run()
-    assert app.dataframe[0].value["Indicador"].tolist() == ["Liquidez corrente", "Margem líquida"]
+    assert [tab.label for tab in app.tabs] == ["Principais", "Histórico completo"]
+    assert app.dataframe[0].value["Indicador"].tolist() == [
+        "Margem líquida", "Liquidez corrente", "Margem bruta", "Unknown metric",
+    ]
+    assert app.dataframe[0].value.set_index("Indicador").loc["Margem líquida", "2024"] == "12,00%"
     assert len(app.dataframe) == 1
+    cards = [block.value for block in app.markdown if 'class="indicator-card"' in block.value]
+    assert len(cards) == 2
+    assert any("Liquidez corrente" in card for card in cards)
+    assert any("Margem líquida" in card for card in cards)
 
     next(field for field in app.multiselect if field.label == "Adicionar grupos").set_value(["Margens"]).run()
-    assert app.dataframe[1].value["Indicador"].tolist() == ["Margem bruta"]
+    cards = [block.value for block in app.markdown if 'class="indicator-card"' in block.value]
+    assert len(cards) == 3 and any("Margem bruta" in card and "23,00%" in card for card in cards)
     next(field for field in app.multiselect if field.label == "Adicionar indicadores individuais").set_value(
         ["unknown_metric"]
     ).run()
-    assert app.dataframe[2].value["Indicador"].tolist() == ["Unknown metric"]
+    cards = [block.value for block in app.markdown if 'class="indicator-card"' in block.value]
+    assert len(cards) == 4 and any("Unknown metric" in card for card in cards)
 
     next(field for field in app.toggle if field.label == "Incluir indicadores com valor ausente").set_value(
         True
     ).run()
     assert "Dívida líquida / EBITDA" in app.dataframe[0].value["Indicador"].tolist()
-    assert app.dataframe[0].value.set_index("Indicador").loc["Dívida líquida / EBITDA", "Valor"] == "Ausente"
+    assert app.dataframe[0].value.set_index("Indicador").loc["Dívida líquida / EBITDA", "Atual"] == "Ausente"
     next(field for field in app.multiselect if field.label == "Adicionar grupos").set_value(
         ["Margens", "Dívida e liquidez"]
     ).run()
-    assert app.dataframe[2].value["Indicador"].tolist() == ["Dívida bruta"]
+    cards = [block.value for block in app.markdown if 'class="indicator-card"' in block.value]
+    assert any("Dívida bruta" in card and "Ausente" in card for card in cards)
     next(field for field in app.toggle if field.label == "Incluir indicadores com valor ausente").set_value(
         False
     ).run()
-    assert len(app.dataframe) == 3
+    assert len(app.dataframe) == 1
+    assert "Dívida bruta" not in app.dataframe[0].value["Indicador"].tolist()
+    period = next(control for control in app.segmented_control if control.label == "Anos anteriores")
+    assert period.options == ["5 anos", "10 anos"]
+    period.set_value("10 anos").run()
+    assert "2015" in app.dataframe[0].value.columns
     assert not app.exception and not app.error
 
 
@@ -184,7 +206,13 @@ def test_price_tables_show_only_requested_summary_columns(tmp_path):
     app = AppTest.from_file(ROOT / "interface" / "app.py").run()
     next(field for field in app.text_input if field.label == "Caminho do SQLite").input(str(database)).run()
     next(radio for radio in app.radio if radio.label == "Seção").set_value("Ativos").run()
+    assert not app.dataframe
+    next(field for field in app.selectbox if field.label == "Escolha um ativo").select("TEST3").run()
 
+    assert [section.label for section in app.expander] == [
+        "Resumo do ativo", "Evolução do preço", "Comparação anual",
+        "Resumo mensal", "Cotações diárias", "Atualizar dados deste ativo pela OBM",
+    ]
     annual, monthly, daily = (table.value for table in app.dataframe)
     assert annual.columns.tolist() == [
         "Ano", "Média dos fechamentos", "Maior fechamento", "Maior máxima diária",
@@ -194,6 +222,116 @@ def test_price_tables_show_only_requested_summary_columns(tmp_path):
     ]
     assert "Fonte" not in daily.columns
     assert not any("api.obm.com.br" in caption.value for caption in app.caption)
+    assert not app.exception and not app.error
+
+
+def test_asset_detail_can_switch_assets_and_return_to_list(tmp_path):
+    pytest.importorskip("streamlit")
+    from streamlit.testing.v1 import AppTest
+
+    database = dashboard_database(tmp_path)
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "INSERT INTO companies(ticker, market, name, sector, currency, asset_type, source_id) "
+            "VALUES ('OTHER4', 'B3', 'Outra empresa', '', 'BRL', 'equities', 1)"
+        )
+        connection.execute(
+            "INSERT INTO market_prices(company_id, price_date, close, high, currency, source_id) "
+            "VALUES (2, '2026-02-26', '85', '86', 'BRL', 2)"
+        )
+
+    app = AppTest.from_file(ROOT / "interface" / "app.py").run()
+    next(field for field in app.text_input if field.label == "Caminho do SQLite").input(str(database)).run()
+    section = next(radio for radio in app.radio if radio.label == "Seção")
+    section.set_value("Ativos").run()
+    assert not app.dataframe and not app.metric
+    next(field for field in app.selectbox if field.label == "Escolha um ativo").select("TEST3").run()
+    assert next(radio for radio in app.radio if radio.label == "Seção").value == "Detalhes do ativo"
+    assert any(header.value.startswith("TEST3 ·") for header in app.header)
+    assert any("R$ 60,00" in block.value for block in app.markdown if 'class="asset-card' in block.value)
+    assert any("Sem pregão anterior recente" in block.value
+               for block in app.markdown if 'class="asset-card' in block.value)
+
+    next(field for field in app.selectbox if field.label == "Trocar de ativo").select("OTHER4").run()
+    assert any(header.value.startswith("OTHER4 ·") for header in app.header)
+    assert any("R$ 85,00" in block.value for block in app.markdown if 'class="asset-card' in block.value)
+    next(button for button in app.button if button.label == "← Voltar aos ativos").click().run()
+    assert next(radio for radio in app.radio if radio.label == "Seção").value == "Ativos"
+    assert not app.dataframe and not app.metric
+    assert next(field for field in app.selectbox if field.label == "Escolha um ativo").value is None
+    assert not app.exception and not app.error
+
+
+def test_asset_cards_use_stored_values_and_five_or_ten_year_buttons(tmp_path):
+    pytest.importorskip("streamlit")
+    from streamlit.testing.v1 import AppTest
+
+    database = dashboard_database(tmp_path)
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "UPDATE market_prices SET adjusted_close='55' WHERE company_id=1 AND price_date='2026-02-26'"
+        )
+        connection.executemany(
+            "INSERT INTO market_prices(company_id, price_date, close, adjusted_close, high, currency, source_id) "
+            "VALUES (1, ?, ?, ?, '61', 'BRL', 2)",
+            [("2025-02-27", "40", "35"), ("2026-02-25", "61", "54")],
+        )
+        connection.executemany(
+            "INSERT INTO obm_fundamentals(company_id, metric_code, fiscal_period, value, "
+            "upstream_source_code, source_id) VALUES (1, ?, '2025-12-31', ?, 'cvm', 3)",
+            [("pl_ratio", "3.8"), ("p_vp", "1.06"), ("dy_12m", "0.0865")],
+        )
+
+    app = AppTest.from_file(ROOT / "interface" / "app.py").run()
+    next(field for field in app.text_input if field.label == "Caminho do SQLite").input(str(database)).run()
+    next(radio for radio in app.radio if radio.label == "Seção").set_value("Ativos").run()
+    next(field for field in app.selectbox if field.label == "Escolha um ativo").select("TEST3").run()
+    cards = [block.value for block in app.markdown if 'class="asset-card' in block.value]
+    assert len(cards) == 5
+    assert "R$ 60,00" in cards[0] and "-1,64%" in cards[0]
+    assert "+57,14%" in cards[1] and "Base ajustada" in cards[1]
+    assert "3,80" in cards[2] and "P/L" in cards[2]
+    assert "1,06" in cards[3] and "P/VP" in cards[3]
+    assert "8,65%" in cards[4] and "DY (12M)" in cards[4]
+    period = next(control for control in app.segmented_control if control.label == "Período do gráfico")
+    assert period.options == ["5 anos", "10 anos"]
+    period.set_value("10 anos").run()
+    assert next(control for control in app.segmented_control
+                if control.label == "Período do gráfico").value == "10 anos"
+    next(control for control in app.date_input if control.label == "Fim da janela").set_value(
+        date(2024, 1, 1)
+    ).run()
+    assert any("R$ 60,00" in block.value for block in app.markdown
+               if 'class="asset-card' in block.value)
+    assert any("Não há pregões armazenados nessa janela" in info.value for info in app.info)
+    assert not app.exception and not app.error
+
+
+def test_fair_value_page_uses_matching_obm_ratios_and_reference_quote(tmp_path):
+    pytest.importorskip("streamlit")
+    from streamlit.testing.v1 import AppTest
+
+    database = dashboard_database(tmp_path)
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "INSERT INTO market_prices(company_id, price_date, close, high, currency, source_id) "
+            "VALUES (1, '2025-12-31', '30', '31', 'BRL', 2)"
+        )
+        connection.executemany(
+            "INSERT INTO obm_fundamentals(company_id, metric_code, fiscal_period, value, "
+            "upstream_source_code, reference_date, source_id) "
+            "VALUES (1, ?, '2025-12-31', ?, 'cvm', '2025-12-31', 3)",
+            [("pl_ratio", "10"), ("p_vp", "1.5")],
+        )
+    app = AppTest.from_file(ROOT / "interface" / "app.py").run()
+    next(field for field in app.text_input if field.label == "Caminho do SQLite").input(str(database)).run()
+    next(radio for radio in app.radio if radio.label == "Seção").set_value("Preço justo").run()
+    cards = [block.value for block in app.markdown if 'class="asset-card' in block.value]
+    assert len(cards) == 3
+    assert "R$ 60,00" in cards[0]
+    assert "R$ 36,74" in cards[1]
+    assert "-38,76%" in cards[2]
+    assert any("LPA derivado: 3,00 BRL" in caption.value for caption in app.caption)
     assert not app.exception and not app.error
 
 
@@ -233,6 +371,12 @@ def test_asset_search_runs_only_after_submitting_form(tmp_path, monkeypatch):
     assert calls == []
     next(button for button in app.button if button.label == "Pesquisar").click().run()
     assert calls == [("Weg", 1)]
-    next(button for button in app.button if button.label == "Abrir histórico").click().run()
+    next(field for field in app.selectbox if field.label == "Escolha um ativo").select("TEST3").run()
+    assert next(radio for radio in app.radio if radio.label == "Seção").value == "Detalhes do ativo"
+    assert calls == [("Weg", 1)]
+    next(button for button in app.button if button.label == "← Voltar aos ativos").click().run()
+    next(button for button in app.button if button.label == "Selecionar ativo").click().run()
+    assert next(radio for radio in app.radio if radio.label == "Seção").value == "Detalhes do ativo"
+    assert any(header.value.startswith("WEGE3 ·") for header in app.header)
     assert calls == [("Weg", 1)]
     assert not app.exception and not app.error

@@ -29,6 +29,10 @@ def test_price_chart_keeps_bases_separate_and_uses_direction_colors():
     adjusted = price_history_spec(prices, adjusted=True)
     assert raw["series"][0]["data"] == [["2025-01-02", 10.0], ["2026-01-02", 8.0]]
     assert raw["series"][0]["lineStyle"]["color"] == NEGATIVE
+    assert raw["series"][0]["name"] == "Fechamento bruto"
+    assert raw["xAxis"]["axisLabel"]["fontSize"] >= 15
+    assert raw["yAxis"]["name"] == "Preço (BRL)"
+    assert raw["tooltip"]["textStyle"]["fontSize"] >= 15
     assert adjusted["series"][0]["data"] == [["2025-01-02", 9.0], ["2026-01-02", None]]
     assert adjusted["series"][0]["connectNulls"] is False
     rising = price_history_spec([quote("2025-01-02", "8", None, "9"),
@@ -42,6 +46,10 @@ def test_annual_chart_and_percent_change_leave_missing_values_missing():
               quote("2026-01-02", "12", "11", None)]
     annual = annual_comparison_spec(summarize_prices(prices, "year"))
     assert annual["xAxis"]["data"] == ["2025", "2026"]
+    assert [series["name"] for series in annual["series"]] == [
+        "Média dos fechamentos", "Maior fechamento", "Maior máxima diária",
+    ]
+    assert annual["legend"]["textStyle"]["fontSize"] >= 15
     assert annual["series"][2]["data"] == [11.0, None]
     assert percentage_change(Decimal("10"), Decimal("12")) == Decimal("20")
     assert percentage_change(Decimal("0"), Decimal("12")) is None

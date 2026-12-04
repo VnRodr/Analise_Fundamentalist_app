@@ -5,10 +5,24 @@ from analyzer.database.reader import MarketPrice
 
 
 NEUTRAL = "#334155"
-MUTED = "#94a3b8"
+MUTED = "#64748b"
 POSITIVE = "#15803d"
 NEGATIVE = "#b91c1c"
 GRID = "#e5e7eb"
+TEXT = "#334155"
+LABEL_SIZE = 15
+
+
+def _tooltip() -> dict:
+    return {"trigger": "axis", "backgroundColor": "#ffffff",
+            "borderColor": GRID, "textStyle": {"color": TEXT, "fontSize": LABEL_SIZE}}
+
+
+def _value_axis(currency: str) -> dict:
+    return {"type": "value", "name": f"Preço ({currency})" if currency else "Preço",
+            "nameTextStyle": {"color": TEXT, "fontSize": LABEL_SIZE, "fontWeight": 600},
+            "axisLabel": {"color": TEXT, "fontSize": LABEL_SIZE, "margin": 12},
+            "splitLine": {"lineStyle": {"color": GRID}}}
 
 
 def price_history_spec(prices: list[MarketPrice], adjusted: bool) -> dict:
@@ -21,18 +35,17 @@ def price_history_spec(prices: list[MarketPrice], adjusted: bool) -> dict:
     return {
         "backgroundColor": "transparent",
         "animation": False,
-        "grid": {"top": 25, "right": 20, "bottom": 75, "left": 65},
-        "tooltip": {"trigger": "axis"},
+        "grid": {"top": 48, "right": 25, "bottom": 95, "left": 25, "containLabel": True},
+        "tooltip": _tooltip(),
         "xAxis": {"type": "time", "axisLine": {"lineStyle": {"color": GRID}},
-                  "axisLabel": {"color": "#64748b"}},
-        "yAxis": {"type": "value", "scale": True,
-                  "name": prices[0].currency if prices else "",
-                  "splitLine": {"lineStyle": {"color": GRID}},
-                  "axisLabel": {"color": "#64748b"}},
-        "dataZoom": [{"type": "inside"}, {"type": "slider", "bottom": 18, "height": 22}],
+                  "axisLabel": {"color": TEXT, "fontSize": LABEL_SIZE, "margin": 14}},
+        "yAxis": {**_value_axis(prices[0].currency if prices else ""), "scale": True},
+        "dataZoom": [{"type": "inside"}, {"type": "slider", "bottom": 14, "height": 28,
+                                                     "textStyle": {"color": TEXT, "fontSize": 13}}],
         "series": [{"name": "Fechamento ajustado" if adjusted else "Fechamento bruto",
                     "type": "line", "showSymbol": False, "connectNulls": False,
-                    "sampling": "lttb", "lineStyle": {"width": 2, "color": color},
+                    "sampling": "lttb", "lineStyle": {"width": 3, "color": color},
+                    "areaStyle": {"color": color, "opacity": 0.13},
                     "itemStyle": {"color": color},
                     "data": [[day, float(value) if value is not None else None]
                              for day, value in values]}],
@@ -43,16 +56,17 @@ def annual_comparison_spec(summaries: list[PriceSummary]) -> dict:
     return {
         "backgroundColor": "transparent",
         "animation": False,
-        "color": [MUTED, NEUTRAL, "#cbd5e1"],
-        "grid": {"top": 45, "right": 20, "bottom": 45, "left": 65},
-        "legend": {"top": 0},
-        "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
+        "color": [MUTED, NEUTRAL, "#8393a8"],
+        "grid": {"top": 80, "right": 24, "bottom": 52, "left": 25, "containLabel": True},
+        "legend": {"type": "scroll", "top": 4,
+                   "textStyle": {"color": TEXT, "fontSize": LABEL_SIZE}},
+        "tooltip": {**_tooltip(), "axisPointer": {"type": "shadow"}},
         "xAxis": {"type": "category", "data": [str(item.period_start.year) for item in summaries],
-                  "axisLine": {"lineStyle": {"color": GRID}}},
-        "yAxis": {"type": "value", "name": summaries[0].currency if summaries else "",
-                  "splitLine": {"lineStyle": {"color": GRID}}},
+                  "axisLine": {"lineStyle": {"color": GRID}},
+                  "axisLabel": {"color": TEXT, "fontSize": LABEL_SIZE, "margin": 14}},
+        "yAxis": _value_axis(summaries[0].currency if summaries else ""),
         "series": [
-            {"name": "Média", "type": "bar",
+            {"name": "Média dos fechamentos", "type": "bar",
              "data": [float(item.average_close) for item in summaries]},
             {"name": "Maior fechamento", "type": "bar",
              "data": [float(item.maximum_close) for item in summaries]},

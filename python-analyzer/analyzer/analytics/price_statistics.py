@@ -6,6 +6,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Literal
 
+from analyzer.analytics.history import years_before
 from analyzer.database.reader import MarketPrice
 
 Grouping = Literal["latest", "day", "week", "month", "year", "all"]
@@ -16,6 +17,34 @@ def percentage_change(first: Decimal, last: Decimal) -> Decimal | None:
     if first <= 0:
         return None
     return (last - first) / first * 100
+
+
+@dataclass(frozen=True)
+class TwelveMonthChange:
+    percentage: Decimal
+    start_date: date
+    end_date: date
+    basis: Literal["adjusted", "raw"]
+
+
+def twelve_month_change(prices: list[MarketPrice]) -> TwelveMonthChange | None:
+    """Compara fechamentos próximos de 12 meses; exige base em até 14 dias do início."""
+    if not prices:
+        return None
+    ordered = sorted(prices, key=lambda price: price.date)
+    latest = ordered[-1]
+    target = years_before(latest.date, 1)
+    baseline = next((price for price in ordered if target <= price.date <= target + timedelta(days=14)),
+                    None)
+    if baseline is None or baseline.date == latest.date or baseline.currency != latest.currency:
+        return None
+    adjusted = baseline.adjusted_close is not None and latest.adjusted_close is not None
+    first = baseline.adjusted_close if adjusted else baseline.close
+    last = latest.adjusted_close if adjusted else latest.close
+    change = percentage_change(first, last)
+    if change is None:
+        return None
+    return TwelveMonthChange(change, baseline.date, latest.date, "adjusted" if adjusted else "raw")
 
 
 @dataclass(frozen=True)

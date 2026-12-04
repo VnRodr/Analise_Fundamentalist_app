@@ -42,6 +42,11 @@ MAIN_INDICATORS = (
 )
 OTHER_GROUP = "Outros indicadores"
 
+PERCENT_INDICATORS = frozenset({
+    "dy_12m", "gross_margin", "ebitda_margin", "operating_margin", "net_margin",
+    "roa", "roe", "roe_ltm", "roic", "roic_simple",
+})
+
 
 def indicator_name(code: str) -> str:
     return INDICATOR_NAMES.get(code, code.replace("_", " ").capitalize())

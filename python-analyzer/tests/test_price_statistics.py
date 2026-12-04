@@ -5,7 +5,7 @@ import sqlite3
 
 import pytest
 
-from analyzer.analytics.price_statistics import summarize_prices
+from analyzer.analytics.price_statistics import summarize_prices, twelve_month_change
 from analyzer.database.reader import MarketPrice, list_market_prices
 
 
@@ -94,3 +94,30 @@ def test_rejects_mixed_currencies_and_repeated_days():
         summarize_prices([first, sample_price("2026-01-05", "12", "13", "USD")], "month")
     with pytest.raises(ValueError, match="mais de uma cotação"):
         summarize_prices([first, first], "month")
+
+
+def test_twelve_month_change_requires_coverage_and_uses_one_price_basis():
+    older = MarketPrice(date(2025, 12, 3), Decimal("100"), Decimal("80"), None,
+                        "BRL", "obm", "2025-12-03")
+    latest = MarketPrice(date(2026, 12, 2), Decimal("110"), Decimal("100"), None,
+                         "BRL", "obm", "2026-12-02")
+    change = twelve_month_change([latest, older])
+    assert change.percentage == Decimal("25.00")
+    assert (change.start_date, change.end_date, change.basis) == (
+        date(2025, 12, 3), date(2026, 12, 2), "adjusted",
+    )
+    assert twelve_month_change([older]) is None
+    assert twelve_month_change([
+        MarketPrice(date(2026, 1, 1), Decimal("100"), None, None, "BRL", "obm", "2026-01-01"),
+        latest,
+    ]) is None
+    raw_change = twelve_month_change([
+        older,
+        MarketPrice(latest.date, latest.close, None, None, "BRL", "obm", "2026-12-02"),
+    ])
+    assert raw_change.percentage == Decimal("10.0")
+    assert raw_change.basis == "raw"
+    assert twelve_month_change([
+        older,
+        MarketPrice(latest.date, latest.close, None, None, "USD", "obm", "2026-12-02"),
+    ]) is None

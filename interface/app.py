@@ -505,7 +505,7 @@ def _latest_indicator_rows(rows: list[dict]) -> list[dict]:
     return [row for row in rows if row["fiscal_period"] == latest_period[row["metric_code"]]]
 
 
-def _indicator_cards(rows: list[dict], codes: set[str]) -> None:
+def _indicator_cards(rows: list[dict], codes: set[str], columns: int = 4) -> None:
     selected = _latest_indicator_rows([row for row in rows if row["metric_code"] in codes])
     if not selected:
         st.info("Nenhum indicador deste grupo no período selecionado.")
@@ -514,17 +514,18 @@ def _indicator_cards(rows: list[dict], codes: set[str]) -> None:
     order = {code: position for position, code in enumerate(catalog_order)}
     selected.sort(key=lambda row: (order.get(row["metric_code"], len(order)),
                                    _indicator_name(row["metric_code"]).casefold()))
-    for start in range(0, len(selected), 4):
-        for column, row in zip(st.columns(4, gap="small"), selected[start:start + 4]):
-            code = row["metric_code"]
-            with column:
-                st.markdown(
-                    f'<div class="indicator-card" role="group" aria-label="{escape(_indicator_name(code))}">'
-                    f'<div class="indicator-card__label">{escape(_indicator_name(code))}</div>'
-                    f'<div class="indicator-card__value">{escape(_indicator_value(code, row["value"]))}</div>'
-                    f'<div class="indicator-card__date">Período: {escape(_date_br(row["fiscal_period"]))}</div>'
-                    '</div>', unsafe_allow_html=True,
-                )
+    cards = []
+    for row in selected:
+        code = row["metric_code"]
+        cards.append(
+            f'<div class="indicator-card" role="group" aria-label="{escape(_indicator_name(code))}">'
+            f'<div class="indicator-card__label">{escape(_indicator_name(code))}</div>'
+            f'<div class="indicator-card__value">{escape(_indicator_value(code, row["value"]))}</div>'
+            f'<div class="indicator-card__date">Período: {escape(_date_br(row["fiscal_period"]))}</div>'
+            '</div>'
+        )
+    st.markdown(f'<div class="indicator-card-grid indicator-card-grid--{columns}">'
+                + ''.join(cards) + '</div>', unsafe_allow_html=True)
 
 
 def _indicator_history(rows: list[dict], company_id: int, granularity: str) -> None:
@@ -648,35 +649,40 @@ def _show_indicator_groups(rows: list[dict], company_id: int, available_codes: s
         st.session_state[individual_key] = [code for code in st.session_state[individual_key]
                                             if code in additional_codes]
 
-    st.subheader("Principais")
-    for group, group_metrics in INDICATOR_GROUPS.items():
-        codes = main_codes & set(group_metrics)
-        if codes:
-            st.markdown(f"#### {group}")
-            _indicator_cards(rows, codes)
-    if additional_codes:
-        st.caption("Adicione grupos ou indicadores individuais. Cada métrica aparece uma vez, "
-                   "com prioridade para a seção Principais.")
-        with st.container(border=True):
-            selected_groups = st.multiselect("Adicionar grupos", group_options, key=group_key)
-            selected_individuals = st.multiselect(
-                "Adicionar indicadores individuais",
-                sorted(additional_codes, key=lambda code: _indicator_name(code).casefold()),
-                format_func=_indicator_name, key=individual_key,
-            )
-        displayed = set(main_codes)
-        for group in selected_groups:
-            codes = group_codes(group, additional_codes) - displayed
+    main_area, controls = st.columns([3, 2], gap="large", vertical_alignment="top")
+    with main_area:
+        st.subheader("Principais")
+        if not main_codes:
+            st.info("Nenhum indicador principal no período selecionado.")
+        for group, group_metrics in INDICATOR_GROUPS.items():
+            codes = main_codes & set(group_metrics)
             if codes:
-                st.subheader(group)
-                _indicator_cards(rows, codes)
-                displayed.update(codes)
-        individual_codes = set(selected_individuals) - displayed
-        if individual_codes:
-            st.subheader("Indicadores individuais")
-            _indicator_cards(rows, individual_codes)
-    else:
-        st.caption("Não há outros indicadores disponíveis para este ativo.")
+                st.markdown(f"#### {group}")
+                _indicator_cards(rows, codes, columns=3)
+    with controls:
+        if additional_codes:
+            with st.container(border=True):
+                selected_groups = st.multiselect("Adicionar grupos", group_options,
+                                                 key=group_key, wrap=True)
+                selected_individuals = st.multiselect(
+                    "Adicionar indicadores individuais",
+                    sorted(additional_codes, key=lambda code: _indicator_name(code).casefold()),
+                    format_func=_indicator_name, key=individual_key, wrap=True,
+                )
+        else:
+            st.caption("Não há outros indicadores disponíveis para este ativo.")
+            selected_groups, selected_individuals = [], []
+    displayed = set(main_codes)
+    for group in selected_groups:
+        codes = group_codes(group, additional_codes) - displayed
+        if codes:
+            st.subheader(group)
+            _indicator_cards(rows, codes)
+            displayed.update(codes)
+    individual_codes = set(selected_individuals) - displayed
+    if individual_codes:
+        st.subheader("Indicadores individuais")
+        _indicator_cards(rows, individual_codes)
 
 
 def show_fair_value(database: Path) -> None:

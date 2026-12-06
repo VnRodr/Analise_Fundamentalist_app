@@ -91,7 +91,6 @@ def test_streamlit_pages_render_obm_database(tmp_path):
     for section in (
         "Ativos",
         "Indicadores",
-        "Preço justo",
         "Watchlist",
         "Atualizações e logs",
     ):
@@ -221,7 +220,9 @@ def test_indicator_groups_individual_selection_and_missing_values(tmp_path):
     next(radio for radio in app.radio if radio.label == "Seção").set_value(
         "Indicadores"
     ).run()
-    assert [tab.label for tab in app.tabs] == ["Principais", "Histórico completo"]
+    assert [tab.label for tab in app.tabs] == [
+        "Principais", "Histórico completo", "Preço justo",
+    ]
     assert app.dataframe[0].value["Indicador"].tolist() == [
         "Margem líquida",
         "Liquidez corrente",
@@ -486,8 +487,9 @@ def test_fair_value_page_uses_matching_obm_ratios_and_reference_quote(tmp_path):
         str(database)
     ).run()
     next(radio for radio in app.radio if radio.label == "Seção").set_value(
-        "Preço justo"
+        "Indicadores"
     ).run()
+    next(tab for tab in app.tabs if tab.label == "Preço justo").select()
     cards = [
         block.value for block in app.markdown if 'class="asset-card' in block.value
     ]

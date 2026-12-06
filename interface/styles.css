@@ -9,6 +9,22 @@
     border-right: 1px solid #e5e7eb;
 }
 
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
+    gap: .55rem;
+}
+
+[data-testid="stSidebar"] [data-testid="stDivider"] {
+    margin: .35rem 0;
+}
+
+[data-testid="stSidebar"] [data-testid="stRadio"] [role="radiogroup"] {
+    gap: .15rem;
+}
+
+[data-testid="stSidebar"] [data-testid="stRadio"] [role="radiogroup"] label {
+    margin-bottom: 0;
+}
+
 h1, h2, h3 {
     letter-spacing: -0.025em;
 }
@@ -32,6 +48,20 @@ h1 { font-size: 2rem; }
     border-radius: 14px;
     background: #1f2937;
     color: #f8fafc;
+}
+
+.st-key-graham-card-layout {
+    padding: 1rem clamp(1rem, 2.62vw, 1.618rem) 1.618rem;
+}
+
+.st-key-graham-card-layout [data-testid="stHorizontalBlock"] {
+    gap: 1.618rem;
+}
+
+@media (max-width: 760px) {
+    .st-key-graham-card-layout [data-testid="stHorizontalBlock"] {
+        gap: 1rem;
+    }
 }
 
 .asset-card__label {

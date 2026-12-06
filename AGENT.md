@@ -6,6 +6,7 @@
 - Seja direto. Explique o que mudou, como verificou e qualquer limitação relevante.
 - A [política de fonte única](docs/fonte-unica-obm.md) define a arquitetura de ingestão atual. O `README.md` descreve os comandos executáveis. `documentacao_analise_fundamentalista_v1.docx` é o escopo histórico; suas referências a outras fontes foram substituídas pela política OBM.
 - `docs/estado-do-projeto.md` registra o estágio e a próxima tarefa. Compare-o com o código antes de trabalhar e atualize-o quando uma etapa mudar.
+- `docs/processo-de-desenvolvimento.md` define como adaptar requisitos, critérios de aceite, UX, arquitetura, testes e revisão ao escopo local deste repositório.
 - Se o código, o README e a política OBM divergirem, identifique a divergência e corrija a parte apropriada à tarefa. Não invente uma decisão financeira para esconder uma ambiguidade.
 - Crie ou altere os arquivos necessários para a tarefa solicitada; evite arquivos e abstrações sem uso concreto.
 - Use `mise.toml` e `mise.lock` como fonte das versões de Java, Python e Gradle. Prepare o ambiente com `mise install --locked java python gradle` e execute ferramentas via `mise exec --`.

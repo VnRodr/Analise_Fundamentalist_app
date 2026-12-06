@@ -220,9 +220,9 @@ def _collect_panel(database: Path, ticker: str, asset_type: str) -> None:
                 st.rerun()
             except CollectorError as error:
                 st.error(str(error))
-        if asset_type == "equities" and st.button("Coletar fundamentos OBM", key=f"fundamentals_{ticker}"):
+        if asset_type == "equities" and st.button("Coletar fundamentos", key=f"fundamentals_{ticker}"):
             try:
-                with st.spinner("Coletando fundamentos da OBM..."):
+                with st.spinner("Coletando fundamentos..."):
                     result = collect_fundamentals(database, ticker)
                 st.session_state["notice"] = result
                 st.rerun()
@@ -356,8 +356,6 @@ def _show_history(database: Path, company: dict) -> None:
     selected, start, end = _history_window(prices, ticker)
     with st.expander("Resumo do ativo", expanded=True, key=f"summary_section_{ticker}"):
         _show_asset_cards(database, company, prices)
-        st.caption("Os cartões usam o último pregão armazenado e os fundamentos OBM mais recentes. "
-                   "O período escolhido abaixo filtra os gráficos e as tabelas.")
         if not selected:
             st.info("Não há pregões armazenados nessa janela.")
         else:
@@ -563,7 +561,7 @@ def _indicator_history(rows: list[dict], company_id: int, granularity: str) -> N
 
 
 def show_indicators(database: Path) -> None:
-    _intro("DADOS DA FONTE", "Fundamentos OBM", "Métricas publicadas pela OBM, sem cálculos contábeis locais.")
+    _intro("DADOS DA FONTE", "Fundamentos", "Métricas publicadas pela OBM, sem cálculos contábeis locais.")
     company = _company_selector(database, "company_indicators")
     if company is None:
         return
@@ -571,27 +569,43 @@ def show_indicators(database: Path) -> None:
         st.info("Fundamentos OBM estão disponíveis nesta tela somente para ações.")
         return
     rows = list_obm_fundamentals(database, company["id"])
+    primary_tab, history_tab, fair_value_tab = st.tabs(
+        ("Principais", "Histórico completo", "Preço justo")
+    )
     if rows:
-        include_missing = st.toggle("Incluir indicadores com valor ausente", value=False,
-                                    key=f"fundamental_include_missing_{company['id']}")
-        if not include_missing:
-            rows = [row for row in rows if row["value"] is not None]
-        if not rows:
-            st.info("Não há indicadores com valor para este ativo. Ative a opção acima para ver "
-                    "os registros sem valor.")
-        else:
-            available_codes = {row["metric_code"] for row in rows}
-            rows, granularity = _filter_indicator_rows(rows, company["id"])
-            primary_tab, history_tab = st.tabs(("Principais", "Histórico completo"))
-            with primary_tab:
-                _show_indicator_groups(rows, company["id"], available_codes)
-            with history_tab:
-                _indicator_history(rows, company["id"], granularity)
+        with primary_tab:
+            include_missing = st.toggle("Incluir indicadores com valor ausente", value=False,
+                                        key=f"fundamental_include_missing_{company['id']}")
+            visible_rows = rows if include_missing else [row for row in rows if row["value"] is not None]
+            if not visible_rows:
+                st.info("Não há indicadores com valor para este ativo. Ative a opção acima para ver "
+                        "os registros sem valor.")
+            else:
+                available_codes = {row["metric_code"] for row in visible_rows}
+                filtered_rows, _ = _filter_indicator_rows(visible_rows, company["id"])
+                _show_indicator_groups(filtered_rows, company["id"], available_codes)
+        with history_tab:
+            include_missing_history = st.toggle(
+                "Incluir indicadores com valor ausente", value=False,
+                key=f"fundamental_history_missing_{company['id']}",
+            )
+            history_rows = rows if include_missing_history else [
+                row for row in rows if row["value"] is not None
+            ]
+            if history_rows:
+                filtered_history, granularity = _filter_indicator_rows(
+                    history_rows, company["id"], key_suffix="_history"
+                )
+                _indicator_history(filtered_history, company["id"], granularity)
+            else:
+                st.info("Não há indicadores com valor para este ativo.")
     else:
-        st.info("Sem fundamentos OBM coletados para esta ação.")
-    st.caption("Os valores são arredondados para até 2 casas decimais apenas na tela; "
-               "a precisão original permanece no SQLite. Percentuais conhecidos são convertidos "
-               "de razão decimal para porcentagem; métricas sem unidade validada não são comparadas em gráficos.")
+        with primary_tab:
+            st.info("Sem fundamentos OBM coletados para esta ação.")
+        with history_tab:
+            st.info("Sem fundamentos OBM coletados para esta ação.")
+    with fair_value_tab:
+        _show_fair_value(database, company)
     if st.button("Atualizar fundamentos", disabled=not (collector_available() and api_key_available())):
         try:
             with st.spinner("Coletando fundamentos da OBM..."):
@@ -602,21 +616,23 @@ def show_indicators(database: Path) -> None:
             st.error(str(error))
 
 
-def _filter_indicator_rows(rows: list[dict], company_id: int) -> tuple[list[dict], str]:
+def _filter_indicator_rows(rows: list[dict], company_id: int,
+                           key_suffix: str = "") -> tuple[list[dict], str]:
     granularity = st.radio("Filtrar por período fiscal", ("Todos", "Ano", "Mês"),
-                           horizontal=True, key=f"fundamental_granularity_{company_id}")
+                           horizontal=True,
+                           key=f"fundamental_granularity_{company_id}{key_suffix}")
     if granularity != "Todos":
         length = 4 if granularity == "Ano" else 7
         periods = sorted({row["fiscal_period"][:length] for row in rows}, reverse=True)
         period = st.selectbox(
             "Ano fiscal" if granularity == "Ano" else "Mês fiscal", periods,
             format_func=(lambda item: item if granularity == "Ano" else f"{item[5:7]}/{item[:4]}"),
-            key=f"fundamental_period_{company_id}_{granularity}",
+            key=f"fundamental_period_{company_id}{key_suffix}_{granularity}",
         )
         rows = [row for row in rows if row["fiscal_period"][:length] == period]
         if granularity == "Ano":
             show_all_periods = st.toggle("Mostrar todos os períodos do ano", value=False,
-                                         key=f"fundamental_all_periods_{company_id}")
+                                         key=f"fundamental_all_periods_{company_id}{key_suffix}")
             if show_all_periods:
                 st.caption("O mesmo indicador pode aparecer em várias datas do ano. "
                            "Use a coluna Período fiscal para distinguir os registros.")
@@ -627,9 +643,7 @@ def _filter_indicator_rows(rows: list[dict], company_id: int) -> tuple[list[dict
         else:
             st.caption("O filtro reúne todas as datas fiscais do mês selecionado.")
     else:
-        st.caption("Todos os períodos fiscais estão incluídos. Um indicador pode aparecer "
-                   "várias vezes, em datas diferentes.")
-    return rows, granularity
+          return rows, granularity
 
 
 def _show_indicator_groups(rows: list[dict], company_id: int, available_codes: set[str]) -> None:
@@ -685,23 +699,8 @@ def _show_indicator_groups(rows: list[dict], company_id: int, available_codes: s
         _indicator_cards(rows, individual_codes)
 
 
-def show_fair_value(database: Path) -> None:
-    _intro("ESTIMATIVA EDUCACIONAL", "Preço justo pela fórmula de Graham",
-           "Compare o número de Graham com a última cotação armazenada de uma ação.")
-    companies = [company for company in list_companies(database) if company["asset_type"] == "equities"]
-    if not companies:
-        st.info("Colete uma ação e seus fundamentos OBM para consultar esta estimativa.")
-        return
-    by_id = {company["id"]: company for company in companies}
-    selected_ticker = (st.session_state.get("selected_asset") or {}).get("ticker")
-    identifiers = list(by_id)
-    index = next((position for position, identifier in enumerate(identifiers)
-                  if by_id[identifier]["ticker"] == selected_ticker), 0)
-    company_id = st.selectbox("Ação", identifiers, index=index,
-                              format_func=lambda identifier: (
-                                  f"{by_id[identifier]['ticker']} · {by_id[identifier]['name']}"),
-                              key="fair_value_company")
-    company = by_id[company_id]
+def _show_fair_value(database: Path, company: dict) -> None:
+    company_id = company["id"]
     prices = list_market_prices(database, company["ticker"], company["market"])
     if not prices:
         st.info("Esta ação ainda não tem cotações armazenadas.")
@@ -713,25 +712,23 @@ def show_fair_value(database: Path) -> None:
     quote = f"R$ {_money(latest.close)}" if currency == "BRL" else _money(latest.close, currency)
     with st.container(border=True):
         st.subheader(f"{company['ticker']} · Fórmula de Graham")
-        st.write("Número de Graham = √(22,5 × lucro por ação × valor patrimonial por ação). "
-                 "Nesta aplicação, os valores por ação são derivados de P/L e P/VP publicados "
-                 "pela OBM com uma cotação bruta próxima à data de referência.")
-        cards = st.columns(3, gap="medium")
-        with cards[0]:
-            _asset_card("Cotação mais recente", quote, f"Pregão: {_date_br(latest.date)}")
-        with cards[1]:
-            fair = (f"R$ {_money(estimate.fair_price)}" if currency == "BRL"
-                    else _money(estimate.fair_price, currency)) if estimate else "Ausente"
-            _asset_card("Número de Graham", fair,
-                        f"Período fiscal: {_date_br(estimate.fiscal_period)}" if estimate
-                        else "Dados compatíveis indisponíveis")
-        with cards[2]:
-            difference = _percent(estimate.difference_percent) if estimate else "Ausente"
-            direction = ("positive" if estimate and estimate.difference_percent > 0 else
-                         "negative" if estimate and estimate.difference_percent < 0 else "neutral")
-            _asset_card("Diferença para cotação", difference,
-                        "Comparação matemática, não previsão" if estimate else "Sem cálculo",
-                        trend=direction)
+        with st.container(key="graham-card-layout"):
+            cards = st.columns(3, gap="medium")
+            with cards[0]:
+                _asset_card("Cotação mais recente", quote, f"Pregão: {_date_br(latest.date)}")
+            with cards[1]:
+                fair = (f"R$ {_money(estimate.fair_price)}" if currency == "BRL"
+                        else _money(estimate.fair_price, currency)) if estimate else "Ausente"
+                _asset_card("Número de Graham", fair,
+                            f"Período fiscal: {_date_br(estimate.fiscal_period)}" if estimate
+                            else "Dados compatíveis indisponíveis")
+            with cards[2]:
+                difference = _percent(estimate.difference_percent) if estimate else "Ausente"
+                direction = ("positive" if estimate and estimate.difference_percent > 0 else
+                             "negative" if estimate and estimate.difference_percent < 0 else "neutral")
+                _asset_card("Diferença para cotação", difference,
+                            "Comparação matemática, não previsão" if estimate else "Sem cálculo",
+                            trend=direction)
     if estimate:
         st.caption(f"Referência OBM: {_date_br(estimate.reference_date)}; cotação usada nos "
                    f"indicadores: {_date_br(estimate.reference_price_date)} "
@@ -792,9 +789,7 @@ def main() -> None:
     st.sidebar.markdown("## Análise B3")
     st.sidebar.caption("Cotações e fundamentos · Fonte OBM")
     st.sidebar.divider()
-    database_text = st.sidebar.text_input("Caminho do SQLite", value=str(DEFAULT_DATABASE))
-    database = Path(database_text).expanduser()
-    st.sidebar.caption("Dados de mercado somente da API OBM.")
+    database = DEFAULT_DATABASE
     if not database.is_file():
         _intro("INÍCIO", "Prepare seu banco local", "Os dados da API serão guardados no SQLite antes da análise.")
         if collector_available():
@@ -813,12 +808,10 @@ def main() -> None:
     pages = {"Visão geral": show_overview, "Ativos": show_companies}
     if st.session_state.get("selected_asset"):
         pages[ASSET_DETAIL_PAGE] = show_asset_detail
-    pages.update({"Indicadores": show_indicators, "Preço justo": show_fair_value,
-                  "Watchlist": show_watchlist,
+    pages.update({"Indicadores": show_indicators, "Watchlist": show_watchlist,
                   "Atualizações e logs": show_logs})
     selected_page = st.sidebar.radio("Seção", list(pages), key="section")
     st.sidebar.divider()
-    st.sidebar.caption("Cotações armazenadas. Não são preços em tempo real.")
     if notice := st.session_state.pop("notice", None):
         st.success(notice)
     try:

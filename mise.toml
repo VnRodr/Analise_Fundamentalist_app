@@ -8,3 +8,5 @@ lockfile = true
 
 [env]
 _.python.venv = { path = ".venv", create = true }
+# O Streamlit monitora também módulos locais encontrados em PYTHONPATH.
+PYTHONPATH = '{{config_root}}/python-analyzer{% if env.PYTHONPATH is defined and env.PYTHONPATH != "" %}:{{env.PYTHONPATH}}{% endif %}'

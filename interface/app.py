@@ -1,7 +1,7 @@
 """Telas locais para pesquisa, cotações e fundamentos obtidos pela OBM."""
 
 import sqlite3
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 from html import escape
 from pathlib import Path
@@ -9,7 +9,7 @@ from pathlib import Path
 import streamlit as st
 
 from analyzer.analytics.history import missing_years, select_history, years_before
-from analyzer.analytics.fair_value import estimate_graham
+from analyzer.analytics.fair_value import analyze_graham
 from analyzer.analytics.price_statistics import percentage_change, summarize_prices, twelve_month_change
 from analyzer.database.dashboard import import_logs, list_companies, list_obm_fundamentals, overview
 from analyzer.database.reader import list_market_prices
@@ -20,7 +20,8 @@ from collector_bridge import (
     collector_available, initialize_database, search_assets,
 )
 from indicator_catalog import (
-    INDICATOR_GROUPS, MAIN_INDICATORS, OTHER_GROUP, PERCENT_INDICATORS, group_codes,
+    INDICATOR_GROUPS, MAIN_CARD_LABELS, MAIN_INDICATORS, MAIN_INDICATOR_GROUPS,
+    OTHER_GROUP, PERCENT_INDICATORS, group_codes,
     indicator_name as _indicator_name,
 )
 
@@ -90,24 +91,169 @@ def _indicator_value(code: str, value: str | None) -> str:
     return _fundamental_value(value)
 
 
+def _currency_prefix(currency: str) -> str:
+    return {"BRL": "R$", "USD": "US$", "EUR": "€"}.get(currency, currency)
+
+
+def _month_year_br(period: str) -> str:
+    months = ("jan", "fev", "mar", "abr", "mai", "jun",
+              "jul", "ago", "set", "out", "nov", "dez")
+    parsed = date.fromisoformat(period)
+    return f"{months[parsed.month - 1]}/{parsed.year}"
+
+
+def _full_decimal(value: str) -> str:
+    number = Decimal(value)
+    formatted = format(abs(number), "f")
+    integer, _, fraction = formatted.partition(".")
+    grouped = f"{int(integer):,}".replace(",", ".")
+    fraction = fraction.rstrip("0")
+    sign = "−" if number < 0 else ""
+    return f"{sign}{grouped}" + (f",{fraction}" if fraction else "")
+
+
+def _compact_indicator_value(code: str, value: str | None, currency: str) -> tuple[str, str]:
+    if value is None:
+        return "Ausente", "Ausente"
+    number = Decimal(value)
+    monetary_codes = {"revenue_ltm", "net_income_ltm", "ebitda_ltm", "gross_debt",
+                      "net_debt", "market_cap"}
+    if code in monetary_codes:
+        magnitude = abs(number)
+        unit = "bi" if magnitude >= Decimal("1000000000") else (
+            "mi" if magnitude >= Decimal("1000000") else None
+        )
+        if unit:
+            scale = Decimal("1000000000") if unit == "bi" else Decimal("1000000")
+            with localcontext() as context:
+                context.rounding = ROUND_HALF_UP
+                compact = f"{number / scale:,.1f}".replace(",", "_").replace(".", ",").replace("_", ".")
+            display = f"{_currency_prefix(currency)} {compact} {unit}"
+            full = f"{_currency_prefix(currency)} {_full_decimal(value)}"
+            return display, full
+        full = f"{_currency_prefix(currency)} {_full_decimal(value)}"
+        return full, full
+    if code == "pl_ratio":
+        return f"{_fundamental_value(value)}x", _indicator_value(code, value)
+    if code == "current_ratio":
+        with localcontext() as context:
+            context.rounding = ROUND_HALF_UP
+            formatted = f"{number:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
+        return formatted, _indicator_value(code, value)
+    return _indicator_value(code, value), _indicator_value(code, value)
+
+
+def _indicator_change(rows: list[dict], current: dict, currency: str) -> tuple[str, str] | None:
+    code = current["metric_code"]
+    if current["value"] is None:
+        return None
+    previous = max(
+        (row for row in rows if row["metric_code"] == code
+         and row["fiscal_period"] < current["fiscal_period"] and row["value"] is not None),
+        key=lambda row: row["fiscal_period"], default=None,
+    )
+    if previous is None:
+        return None
+    difference = Decimal(current["value"]) - Decimal(previous["value"])
+    if difference == 0:
+        arrow, trend, sign = "→", "neutral", ""
+    else:
+        arrow = "▲" if difference > 0 else "▼"
+        higher_is_positive = {"revenue_ltm", "net_income_ltm", "net_margin", "roe", "roe_ltm"}
+        trend = ("positive" if difference > 0 else "negative") if code in higher_is_positive else "neutral"
+        sign = "+" if difference > 0 else "−"
+    magnitude = abs(difference)
+    if code in PERCENT_INDICATORS:
+        amount = f"{_fundamental_value(str(magnitude * 100))} p.p."
+    elif code in {"revenue_ltm", "net_income_ltm", "ebitda_ltm", "gross_debt",
+                  "net_debt", "market_cap"}:
+        compact, _ = _compact_indicator_value(code, str(magnitude), currency)
+        amount = compact
+    elif code == "pl_ratio":
+        amount = f"{_fundamental_value(str(magnitude))}x"
+    elif code == "current_ratio":
+        amount = f"{Decimal(magnitude):.2f}".replace(".", ",")
+    else:
+        previous_value = abs(Decimal(previous["value"]))
+        relative_change = (magnitude / previous_value * 100) if previous_value else magnitude
+        amount = f"{_fundamental_value(str(relative_change))}%"
+    return f"{arrow} {sign}{amount} · vs. {_month_year_br(previous['fiscal_period'])}", trend
+
+
+def _collected_status(rows: list[dict]) -> tuple[str, str]:
+    timestamps = [row.get("collected_at") for row in rows if row.get("collected_at")]
+    if not timestamps:
+        return "Fundamentos ainda não coletados", "stale"
+    value = max(timestamps)
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        local_time = parsed.astimezone()
+        age = datetime.now().astimezone() - local_time
+        age_days = age.days
+        label = f"Atualizado em {local_time.strftime('%d/%m/%Y %H:%M')}"
+        if age >= timedelta(days=7):
+            return f"{label} · há {age_days} dias", "stale"
+        return label, "fresh"
+    except ValueError:
+        return f"Atualizado em {_date_br(value[:10])}", "fresh"
+
+
 def _intro(kicker: str, title: str, description: str) -> None:
     st.markdown(f'<p class="eyebrow">{kicker}</p>', unsafe_allow_html=True)
     st.header(title)
     st.markdown(f'<p class="page-intro">{description}</p>', unsafe_allow_html=True)
 
 
-def _company_selector(database: Path, key: str) -> dict | None:
+def _indicator_asset_header(database: Path, key: str) -> tuple[dict, list[dict]] | None:
     companies = list_companies(database)
     if not companies:
         st.info("Nenhum ativo cadastrado. Pesquise um nome ou ticker na seção Ativos.")
         return None
     by_id = {company["id"]: company for company in companies}
-    selected = st.selectbox(
-        "Ativo", list(by_id),
-        format_func=lambda identifier: f"{by_id[identifier]['ticker']} · {by_id[identifier]['name']}",
-        key=key,
+    options = list(by_id)
+    selected = st.session_state.get(key, options[0])
+    if selected not in by_id:
+        selected = options[0]
+    heading, selector, actions = st.columns([1.35, 1, 1.3], gap="medium",
+                                            vertical_alignment="center")
+    company = by_id[selected]
+    heading.markdown(
+        '<div class="indicator-asset-heading">'
+        f'<h1>{escape(company["ticker"])}</h1>'
+        f'<div>{escape(company["name"])}</div></div>',
+        unsafe_allow_html=True,
     )
-    return by_id[selected]
+    selected_id = selector.selectbox(
+        "Trocar ativo", options, index=options.index(selected),
+        format_func=lambda identifier: f"{by_id[identifier]['ticker']} · {by_id[identifier]['name']}",
+        key=key, label_visibility="collapsed", help="Escolha o ativo cujos indicadores serão exibidos.",
+    )
+    selected_company = by_id[selected_id]
+    rows = list_obm_fundamentals(database, selected_company["id"])
+    if selected_company["asset_type"] == "equities":
+        status_col, button_col = actions.columns([1.4, 1], gap="small",
+                                                 vertical_alignment="center")
+        updated_label, freshness = _collected_status(rows)
+        status_col.markdown(
+            f'<div class="indicator-update-status indicator-update-status--{freshness}">'
+            f'{escape(updated_label)}</div>', unsafe_allow_html=True,
+        )
+        with button_col.container(key="indicator-refresh-action"):
+            if st.button(
+                "Atualizar", icon=":material/refresh:",
+                disabled=not (collector_available() and api_key_available()),
+                key=f"refresh_fundamentals_{selected_company['id']}",
+                help="Coletar novamente os fundamentos deste ativo pela OBM.",
+                width="content",
+            ):
+                try:
+                    with st.spinner("Coletando fundamentos da OBM..."):
+                        result = collect_fundamentals(database, selected_company["ticker"])
+                    st.session_state["notice"] = result
+                    st.rerun()
+                except CollectorError as error:
+                    st.error(str(error))
+    return selected_company, rows
 
 
 def _schema_ready(database: Path) -> bool:
@@ -336,11 +482,12 @@ def _show_asset_cards(database: Path, company: dict, prices: list) -> None:
         ("P/VP", pvp, pvp_period, "negative" if pvp.startswith("-") else "neutral", None, "neutral"),
         ("DY (12M)", dy, dy_period, "negative" if dy.startswith("-") else "neutral", None, "neutral"),
     )
-    for column, (label, value, detail, trend, change, change_trend) in zip(
-        st.columns(5, gap="small"), cards,
-    ):
-        with column:
-            _asset_card(label, value, detail, trend=trend, change=change, change_trend=change_trend)
+    with st.container(key="asset-summary-cards"):
+        for column, (label, value, detail, trend, change, change_trend) in zip(
+            st.columns(5, gap="small"), cards,
+        ):
+            with column:
+                _asset_card(label, value, detail, trend=trend, change=change, change_trend=change_trend)
 
 
 def _show_history(database: Path, company: dict) -> None:
@@ -359,8 +506,6 @@ def _show_history(database: Path, company: dict) -> None:
         if not selected:
             st.info("Não há pregões armazenados nessa janela.")
         else:
-            st.caption(f"Janela exibida: {selected[0].date} a {selected[-1].date}. "
-                       "A cotação usa o fechamento bruto; a variação de 12 meses indica sua base no cartão.")
             if (selected[0].date - start).days > 30:
                 st.info(f"Cobertura parcial: a janela começa em {start}, mas o primeiro pregão "
                         f"armazenado é {selected[0].date}.")
@@ -423,8 +568,7 @@ def _show_history(database: Path, company: dict) -> None:
         st.dataframe([
             {"Pregão": str(price.date), "Fechamento bruto": str(price.close),
              "Fechamento ajustado": str(price.adjusted_close) if price.adjusted_close is not None else "Ausente",
-             "Máxima bruta": str(price.high) if price.high is not None else "Ausente",
-             "Moeda": price.currency}
+             "Máxima bruta": str(price.high) if price.high is not None else "Ausente"}
             for price in selected[-100:]
         ], hide_index=True, width="stretch", row_height=44)
     with st.expander("Atualizar dados deste ativo pela OBM", key=f"collect_section_{ticker}"):
@@ -503,7 +647,8 @@ def _latest_indicator_rows(rows: list[dict]) -> list[dict]:
     return [row for row in rows if row["fiscal_period"] == latest_period[row["metric_code"]]]
 
 
-def _indicator_cards(rows: list[dict], codes: set[str], columns: int = 4) -> None:
+def _indicator_cards(rows: list[dict], codes: set[str], *, history_rows: list[dict] | None = None,
+                    currency: str = "BRL", columns: int = 3) -> None:
     selected = _latest_indicator_rows([row for row in rows if row["metric_code"] in codes])
     if not selected:
         st.info("Nenhum indicador deste grupo no período selecionado.")
@@ -513,13 +658,23 @@ def _indicator_cards(rows: list[dict], codes: set[str], columns: int = 4) -> Non
     selected.sort(key=lambda row: (order.get(row["metric_code"], len(order)),
                                    _indicator_name(row["metric_code"]).casefold()))
     cards = []
+    history_rows = history_rows if history_rows is not None else rows
     for row in selected:
         code = row["metric_code"]
+        label = MAIN_CARD_LABELS.get(code, _indicator_name(code))
+        value, full_value = _compact_indicator_value(code, row["value"], currency)
+        change = _indicator_change(history_rows, row, currency)
+        if change:
+            change_text, direction = change
+            change_html = (f'<div class="indicator-card__change indicator-card__change--{direction}">'
+                           f'{escape(change_text)}</div>')
+        else:
+            change_html = '<div class="indicator-card__change" aria-hidden="true"></div>'
         cards.append(
-            f'<div class="indicator-card" role="group" aria-label="{escape(_indicator_name(code))}">'
-            f'<div class="indicator-card__label">{escape(_indicator_name(code))}</div>'
-            f'<div class="indicator-card__value">{escape(_indicator_value(code, row["value"]))}</div>'
-            f'<div class="indicator-card__date">Período: {escape(_date_br(row["fiscal_period"]))}</div>'
+            f'<div class="indicator-card" role="group" aria-label="{escape(label)}: {escape(full_value)}">'
+            f'<div class="indicator-card__label">{escape(label)}</div>'
+            f'<div class="indicator-card__body">{change_html}'
+            f'<div class="indicator-card__value" title="{escape(full_value)}">{escape(value)}</div></div>'
             '</div>'
         )
     st.markdown(f'<div class="indicator-card-grid indicator-card-grid--{columns}">'
@@ -560,34 +715,66 @@ def _indicator_history(rows: list[dict], company_id: int, granularity: str) -> N
                  column_config={"Indicador": st.column_config.TextColumn(width="large")})
 
 
+def _fundamentals_base(rows: list[dict]) -> None:
+    latest_period = max((row["fiscal_period"] for row in rows), default=None)
+    base = f"Base fiscal {_date_br(latest_period)}" if latest_period else "Sem período fiscal"
+    st.markdown(f'<div class="indicator-base-date">{escape(base)}</div>',
+                      unsafe_allow_html=True)
+
+
 def show_indicators(database: Path) -> None:
-    _intro("DADOS DA FONTE", "Fundamentos", "Métricas publicadas pela OBM, sem cálculos contábeis locais.")
-    company = _company_selector(database, "company_indicators")
-    if company is None:
+    with st.container(key="indicators-page"):
+        _show_indicators_page(database)
+
+
+def _show_indicators_page(database: Path) -> None:
+    selected = _indicator_asset_header(database, "company_indicators")
+    if selected is None:
         return
+    company, rows = selected
     if company["asset_type"] != "equities":
         st.info("Fundamentos OBM estão disponíveis nesta tela somente para ações.")
         return
-    rows = list_obm_fundamentals(database, company["id"])
     primary_tab, history_tab, fair_value_tab = st.tabs(
         ("Principais", "Histórico completo", "Preço justo")
     )
-    if rows:
-        with primary_tab:
-            include_missing = st.toggle("Incluir indicadores com valor ausente", value=False,
-                                        key=f"fundamental_include_missing_{company['id']}")
+    with primary_tab:
+        _fundamentals_base(rows)
+        with st.expander("Personalizar painel", expanded=False):
+            toggle_col, filter_col = st.columns([1, 3], gap="medium", vertical_alignment="center")
+            with toggle_col:
+                include_missing = st.toggle(
+                    "Mostrar ausentes", value=False,
+                    key=f"fundamental_include_missing_{company['id']}",
+                    help="Inclui na grade os indicadores sem valor informado pela OBM.",
+                )
             visible_rows = rows if include_missing else [row for row in rows if row["value"] is not None]
-            if not visible_rows:
-                st.info("Não há indicadores com valor para este ativo. Ative a opção acima para ver "
-                        "os registros sem valor.")
-            else:
+            if visible_rows:
+                with filter_col:
+                    filtered_rows, _ = _filter_indicator_rows(visible_rows, company["id"])
                 available_codes = {row["metric_code"] for row in visible_rows}
-                filtered_rows, _ = _filter_indicator_rows(visible_rows, company["id"])
-                _show_indicator_groups(filtered_rows, company["id"], available_codes)
-        with history_tab:
+                selected_groups, selected_individuals = _indicator_group_controls(
+                    filtered_rows, company["id"], available_codes,
+                )
+            else:
+                filtered_rows, available_codes = [], set()
+                selected_groups, selected_individuals = [], []
+        if not rows:
+            st.info("Sem fundamentos OBM coletados para esta ação.")
+        elif not visible_rows:
+            st.info("Não há indicadores com valor para este ativo. Ative **Mostrar ausentes** nas opções.")
+        else:
+            _show_indicator_groups(
+                filtered_rows, available_codes,
+                history_rows=visible_rows, currency=company["currency"],
+                selected_groups=selected_groups, selected_individuals=selected_individuals,
+            )
+    with history_tab:
+        if rows:
             include_missing_history = st.toggle(
-                "Incluir indicadores com valor ausente", value=False,
+                "Mostrar ausentes", value=False,
                 key=f"fundamental_history_missing_{company['id']}",
+                help="Inclui na tabela os indicadores sem valor informado pela OBM.",
             )
             history_rows = rows if include_missing_history else [
                 row for row in rows if row["value"] is not None
@@ -599,27 +786,17 @@ def show_indicators(database: Path) -> None:
                 _indicator_history(filtered_history, company["id"], granularity)
             else:
                 st.info("Não há indicadores com valor para este ativo.")
-    else:
-        with primary_tab:
-            st.info("Sem fundamentos OBM coletados para esta ação.")
-        with history_tab:
+        else:
             st.info("Sem fundamentos OBM coletados para esta ação.")
     with fair_value_tab:
-        _show_fair_value(database, company)
-    if st.button("Atualizar fundamentos", disabled=not (collector_available() and api_key_available())):
-        try:
-            with st.spinner("Coletando fundamentos da OBM..."):
-                result = collect_fundamentals(database, company["ticker"])
-            st.session_state["notice"] = result
-            st.rerun()
-        except CollectorError as error:
-            st.error(str(error))
+        _show_fair_value(database, company, rows)
 
 
 def _filter_indicator_rows(rows: list[dict], company_id: int,
                            key_suffix: str = "") -> tuple[list[dict], str]:
-    granularity = st.radio("Filtrar por período fiscal", ("Todos", "Ano", "Mês"),
+    granularity = st.radio("Período fiscal", ("Todos", "Ano", "Mês"),
                            horizontal=True,
+                           help="Ano e Mês abrem um seletor do período correspondente.",
                            key=f"fundamental_granularity_{company_id}{key_suffix}")
     if granularity != "Todos":
         length = 4 if granularity == "Ano" else 7
@@ -642,13 +819,33 @@ def _filter_indicator_rows(rows: list[dict], company_id: int,
                            "no ano. A data exata aparece na coluna Período fiscal.")
         else:
             st.caption("O filtro reúne todas as datas fiscais do mês selecionado.")
-    else:
-          return rows, granularity
+    return rows, granularity
 
 
-def _show_indicator_groups(rows: list[dict], company_id: int, available_codes: set[str]) -> None:
+def _indicator_code_sets(rows: list[dict], available_codes: set[str]) -> tuple[set[str], set[str]]:
     main_codes = available_codes & set(MAIN_INDICATORS)
+    if "roe" not in available_codes and "roe_ltm" in available_codes:
+        main_codes.add("roe_ltm")
+    roe_rows = _latest_indicator_rows([
+        row for row in rows if row["metric_code"] in {"roe", "roe_ltm"}
+    ])
+    roe_by_code = {row["metric_code"]: row for row in roe_rows}
+    if ("roe" in roe_by_code and "roe_ltm" in roe_by_code
+            and roe_by_code["roe"]["fiscal_period"] == roe_by_code["roe_ltm"]["fiscal_period"]
+            and roe_by_code["roe"]["value"] is not None
+            and roe_by_code["roe_ltm"]["value"] is not None
+            and Decimal(roe_by_code["roe"]["value"])
+            == Decimal(roe_by_code["roe_ltm"]["value"])):
+        main_codes.discard("roe_ltm")
     additional_codes = available_codes - main_codes
+    if "roe" in main_codes:
+        additional_codes.discard("roe_ltm")
+    return main_codes, additional_codes
+
+
+def _indicator_group_controls(rows: list[dict], company_id: int,
+                              available_codes: set[str]) -> tuple[list[str], list[str]]:
+    _, additional_codes = _indicator_code_sets(rows, available_codes)
     group_options = [group for group in INDICATOR_GROUPS
                      if group_codes(group, additional_codes)]
     if group_codes(OTHER_GROUP, additional_codes):
@@ -663,82 +860,109 @@ def _show_indicator_groups(rows: list[dict], company_id: int, available_codes: s
         st.session_state[individual_key] = [code for code in st.session_state[individual_key]
                                             if code in additional_codes]
 
-    main_area, controls = st.columns([3, 2], gap="large", vertical_alignment="top")
-    with main_area:
-        st.subheader("Principais")
-        if not main_codes:
-            st.info("Nenhum indicador principal no período selecionado.")
-        for group, group_metrics in INDICATOR_GROUPS.items():
-            codes = main_codes & set(group_metrics)
-            if codes:
-                st.markdown(f"#### {group}")
-                _indicator_cards(rows, codes, columns=3)
-    with controls:
-        if additional_codes:
-            with st.container(border=True):
-                selected_groups = st.multiselect("Adicionar grupos", group_options,
-                                                 key=group_key, wrap=True)
-                selected_individuals = st.multiselect(
-                    "Adicionar indicadores individuais",
-                    sorted(additional_codes, key=lambda code: _indicator_name(code).casefold()),
-                    format_func=_indicator_name, key=individual_key, wrap=True,
-                )
-        else:
-            st.caption("Não há outros indicadores disponíveis para este ativo.")
-            selected_groups, selected_individuals = [], []
+    if additional_codes:
+        group_control, indicator_control = st.columns(2, gap="medium")
+        selected_groups = group_control.multiselect(
+            "Adicionar grupos", group_options, key=group_key, wrap=True,
+            placeholder="Selecione grupos...",
+        )
+        selected_individuals = indicator_control.multiselect(
+            "Adicionar indicadores individuais",
+            sorted(additional_codes, key=lambda code: _indicator_name(code).casefold()),
+            format_func=_indicator_name, key=individual_key, wrap=True,
+            placeholder="Selecione indicadores...",
+        )
+    else:
+        st.caption("Não há outros indicadores disponíveis para este ativo.")
+        selected_groups, selected_individuals = [], []
+    return selected_groups, selected_individuals
+
+
+def _show_indicator_groups(rows: list[dict], available_codes: set[str],
+                           history_rows: list[dict], currency: str,
+                           selected_groups: list[str], selected_individuals: list[str]) -> None:
+    main_codes, additional_codes = _indicator_code_sets(rows, available_codes)
+    if not main_codes:
+        st.info("Nenhum indicador principal no período selecionado.")
+    for group, group_metrics in MAIN_INDICATOR_GROUPS.items():
+        codes = main_codes & set(group_metrics)
+        if codes:
+            st.markdown(f'<div class="indicator-group-title">{escape(group)}</div>',
+                        unsafe_allow_html=True)
+            _indicator_cards(rows, codes, history_rows=history_rows, currency=currency, columns=3)
     displayed = set(main_codes)
     for group in selected_groups:
         codes = group_codes(group, additional_codes) - displayed
         if codes:
-            st.subheader(group)
-            _indicator_cards(rows, codes)
+            st.markdown(f'<div class="indicator-group-title">{escape(group)}</div>',
+                        unsafe_allow_html=True)
+            _indicator_cards(rows, codes, history_rows=history_rows, currency=currency, columns=3)
             displayed.update(codes)
     individual_codes = set(selected_individuals) - displayed
     if individual_codes:
-        st.subheader("Indicadores individuais")
-        _indicator_cards(rows, individual_codes)
+        _indicator_cards(rows, individual_codes, history_rows=history_rows, currency=currency, columns=3)
 
 
-def _show_fair_value(database: Path, company: dict) -> None:
-    company_id = company["id"]
+def _show_fair_value(database: Path, company: dict, fundamentals: list[dict]) -> None:
     prices = list_market_prices(database, company["ticker"], company["market"])
-    if not prices:
-        st.info("Esta ação ainda não tem cotações armazenadas.")
-        return
-    fundamentals = list_obm_fundamentals(database, company_id)
-    estimate = estimate_graham(prices, fundamentals)
-    latest = prices[-1]
-    currency = latest.currency
-    quote = f"R$ {_money(latest.close)}" if currency == "BRL" else _money(latest.close, currency)
+    currency = company["currency"]
+    analysis = analyze_graham(prices, fundamentals, currency=currency)
+    estimate = analysis.estimate
+    latest = prices[-1] if prices else None
+    quote = (f"{_currency_prefix(latest.currency)} {_money(latest.close)}" if latest else "Ausente")
+    difference = estimate.difference_percent if estimate else None
+    direction = ("positive" if difference is not None and difference > 0 else
+                 "negative" if difference is not None and difference < 0 else "neutral")
     with st.container(border=True):
         st.subheader(f"{company['ticker']} · Fórmula de Graham")
         with st.container(key="graham-card-layout"):
             cards = st.columns(3, gap="medium")
             with cards[0]:
-                _asset_card("Cotação mais recente", quote, f"Pregão: {_date_br(latest.date)}")
+                detail = f"Pregão: {_date_br(latest.date)}" if latest else "Sem cotações armazenadas"
+                _asset_card("Cotação mais recente", quote, detail)
             with cards[1]:
-                fair = (f"R$ {_money(estimate.fair_price)}" if currency == "BRL"
-                        else _money(estimate.fair_price, currency)) if estimate else "Ausente"
+                fair = (f"{_currency_prefix(currency)} {_money(estimate.fair_price)}"
+                        if estimate else "Ausente")
                 _asset_card("Número de Graham", fair,
-                            f"Período fiscal: {_date_br(estimate.fiscal_period)}" if estimate
+                            f"Período fiscal: {_date_br(analysis.fiscal_period)}"
+                            if analysis.fiscal_period
                             else "Dados compatíveis indisponíveis")
             with cards[2]:
-                difference = _percent(estimate.difference_percent) if estimate else "Ausente"
-                direction = ("positive" if estimate and estimate.difference_percent > 0 else
-                             "negative" if estimate and estimate.difference_percent < 0 else "neutral")
-                _asset_card("Diferença para cotação", difference,
-                            "Comparação matemática, não previsão" if estimate else "Sem cálculo",
+                _asset_card("Diferença para cotação", _percent(difference) or "Ausente",
+                            "Comparação matemática, não previsão" if difference is not None
+                            else "Sem cotação compatível para comparar" if estimate else "Sem cálculo",
                             trend=direction)
     if estimate:
-        st.caption(f"Referência OBM: {_date_br(estimate.reference_date)}; cotação usada nos "
-                   f"indicadores: {_date_br(estimate.reference_price_date)} "
-                   f"({_money(estimate.reference_price, currency)}). "
-                   f"LPA derivado: {_money(estimate.earnings_per_share, currency)}; "
-                   f"VPA derivado: {_money(estimate.book_value_per_share, currency)}.")
+        sources = {
+            "published": "publicado pela OBM",
+            "financials": "calculado com dados armazenados",
+            "pl_ratio": "derivado do P/L",
+            "p_vp": "derivado do P/VP",
+        }
+        st.caption(
+            f"LPA de 12 meses: {_money(estimate.earnings_per_share, currency)} "
+            f"({sources[estimate.earnings_source]}) · "
+            f"VPA no fechamento fiscal: {_money(estimate.book_value_per_share, currency)} "
+            f"({sources[estimate.book_value_source]})."
+        )
+        if estimate.reference_price_date is not None:
+            st.caption(f"Cotação usada nos múltiplos: {_money(estimate.reference_price, currency)} "
+                       f"em {_date_br(estimate.reference_price_date)} · "
+                       f"Referência OBM: {_date_br(estimate.reference_date)}.")
     else:
-        st.info("O cálculo exige P/L e P/VP positivos do mesmo período e uma cotação bruta "
-                "até sete dias antes da data de referência. Dados ausentes ou incompatíveis "
-                "não são estimados.")
+        reasons = {
+            "no_fundamentals": "Ainda não há fundamentos para calcular o número de Graham.",
+            "nonpositive_earnings": "Graham indisponível. A base de 12 meses tem lucro zero ou prejuízo.",
+            "nonpositive_book_value": "Graham indisponível. O valor patrimonial é zero ou negativo.",
+            "missing_earnings": "LPA de 12 meses indisponível. O cálculo exige lucro de 12 meses "
+                                "e média ponderada de ações, ou um P/L válido.",
+            "missing_book_value": "VPA indisponível. O cálculo exige patrimônio líquido e "
+                                  "ações em circulação no fechamento fiscal, ou um P/VP válido.",
+            "missing_reference_price": "Falta uma cotação bruta compatível até sete dias antes "
+                                       "da referência dos múltiplos.",
+            "missing_currency": "Falta a moeda para apresentar a estimativa.",
+        }
+        st.info(reasons[analysis.reason])
     st.caption("A fórmula usa somente dois indicadores e não determina o valor real de uma empresa "
                "nem recomenda compra ou venda.")
 

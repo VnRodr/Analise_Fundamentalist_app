@@ -35,11 +35,23 @@ INDICATOR_GROUPS = {
     "Preço e dividendos": ("market_cap", "pl_ratio", "p_vp", "ev_ebitda", "dy_12m"),
 }
 
-# Seleção inicial de métricas de diferentes grupos; não representa recomendação financeira.
-MAIN_INDICATORS = (
-    "revenue_ltm", "net_income_ltm", "net_margin", "roe", "roe_ltm", "roic",
-    "current_ratio", "net_debt_ebitda", "pl_ratio", "dy_12m",
-)
+# Métricas destacadas na aba Principais; não representam recomendação financeira.
+MAIN_INDICATOR_GROUPS = {
+    "Resultado": ("revenue_ltm", "net_income_ltm", "net_margin"),
+    "Rentabilidade": ("roe", "roe_ltm", "dy_12m"),
+    "Valuation e liquidez": ("pl_ratio", "current_ratio"),
+}
+MAIN_INDICATORS = tuple(code for group in MAIN_INDICATOR_GROUPS.values() for code in group)
+MAIN_CARD_LABELS = {
+    "revenue_ltm": "Receita",
+    "net_income_ltm": "Lucro líquido",
+    "net_margin": "Margem líquida",
+    "roe": "ROE",
+    "roe_ltm": "ROE (12M)",
+    "dy_12m": "Dividend yield",
+    "pl_ratio": "P/L",
+    "current_ratio": "Liquidez corrente",
+}
 OTHER_GROUP = "Outros indicadores"
 
 PERCENT_INDICATORS = frozenset({

@@ -16,6 +16,21 @@ ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = ROOT / "java-collector/src/main/resources/schema.sql"
 
 
+def run_dashboard(database):
+    from streamlit.testing.v1 import AppTest
+
+    return AppTest.from_string(f"""
+import runpy
+import sys
+from pathlib import Path
+
+sys.path.insert(0, {str(ROOT / "interface")!r})
+main = runpy.run_path({str(ROOT / "interface" / "app.py")!r})["main"]
+main.__globals__["DEFAULT_DATABASE"] = Path({str(database)!r})
+main()
+""").run()
+
+
 def rendered_indicator_cards(app):
     markup = "".join(
         block.value
@@ -82,11 +97,9 @@ def test_dashboard_reads_only_obm_data_and_watchlist_persists(tmp_path):
 
 def test_streamlit_pages_render_obm_database(tmp_path):
     pytest.importorskip("streamlit")
-    from streamlit.testing.v1 import AppTest
 
     database = dashboard_database(tmp_path)
-    app = AppTest.from_file(ROOT / "interface" / "app.py").run()
-    app.text_input[0].input(str(database)).run()
+    app = run_dashboard(database)
     assert not app.exception and not app.error
     for section in (
         "Ativos",
@@ -102,7 +115,6 @@ def test_streamlit_pages_render_obm_database(tmp_path):
 
 def test_indicator_values_and_period_filters(tmp_path):
     pytest.importorskip("streamlit")
-    from streamlit.testing.v1 import AppTest
     import sys
 
     sys.path.insert(0, str(ROOT / "interface"))
@@ -128,15 +140,12 @@ def test_indicator_values_and_period_filters(tmp_path):
             "upstream_source_code, source_id) "
             "VALUES (1, 'current_ratio', '2025-06-30', '1.5', 'cvm', 3)"
         )
-    app = AppTest.from_file(ROOT / "interface" / "app.py").run()
-    next(field for field in app.text_input if field.label == "Caminho do SQLite").input(
-        str(database)
-    ).run()
+    app = run_dashboard(database)
     next(radio for radio in app.radio if radio.label == "Seção").set_value(
         "Indicadores"
     ).run()
     next(
-        radio for radio in app.radio if radio.label == "Filtrar por período fiscal"
+        radio for radio in app.tabs[1].radio if radio.label == "Período fiscal"
     ).set_value("Ano").run()
     next(field for field in app.selectbox if field.label == "Ano fiscal").select(
         "2024"
@@ -161,7 +170,7 @@ def test_indicator_values_and_period_filters(tmp_path):
     assert app.dataframe[0].value["Indicador"].tolist().count("Margem líquida") == 2
     assert any("várias datas do ano" in caption.value for caption in app.caption)
     next(
-        radio for radio in app.radio if radio.label == "Filtrar por período fiscal"
+        radio for radio in app.tabs[1].radio if radio.label == "Período fiscal"
     ).set_value("Mês").run()
     next(field for field in app.selectbox if field.label == "Mês fiscal").select(
         "2025-06"
@@ -174,7 +183,6 @@ def test_indicator_values_and_period_filters(tmp_path):
 
 def test_indicator_groups_individual_selection_and_missing_values(tmp_path):
     pytest.importorskip("streamlit")
-    from streamlit.testing.v1 import AppTest
     import sys
 
     sys.path.insert(0, str(ROOT / "interface"))
@@ -213,10 +221,7 @@ def test_indicator_groups_individual_selection_and_missing_values(tmp_path):
             "VALUES (1, 'net_margin', '2024-12-31', '0.12', 'cvm', 3)"
         )
 
-    app = AppTest.from_file(ROOT / "interface" / "app.py").run()
-    next(field for field in app.text_input if field.label == "Caminho do SQLite").input(
-        str(database)
-    ).run()
+    app = run_dashboard(database)
     next(radio for radio in app.radio if radio.label == "Seção").set_value(
         "Indicadores"
     ).run()
@@ -254,11 +259,8 @@ def test_indicator_groups_individual_selection_and_missing_values(tmp_path):
     cards = rendered_indicator_cards(app)
     assert len(cards) == 4 and any("Unknown metric" in card for card in cards)
 
-    next(
-        field
-        for field in app.toggle
-        if field.label == "Incluir indicadores com valor ausente"
-    ).set_value(True).run()
+    app.toggle(key="fundamental_include_missing_1").set_value(True).run()
+    app.toggle(key="fundamental_history_missing_1").set_value(True).run()
     assert "Dívida líquida / EBITDA" in app.dataframe[0].value["Indicador"].tolist()
     assert (
         app.dataframe[0]
@@ -271,11 +273,8 @@ def test_indicator_groups_individual_selection_and_missing_values(tmp_path):
     ).set_value(["Margens", "Dívida e liquidez"]).run()
     cards = rendered_indicator_cards(app)
     assert any("Dívida bruta" in card and "Ausente" in card for card in cards)
-    next(
-        field
-        for field in app.toggle
-        if field.label == "Incluir indicadores com valor ausente"
-    ).set_value(False).run()
+    app.toggle(key="fundamental_include_missing_1").set_value(False).run()
+    app.toggle(key="fundamental_history_missing_1").set_value(False).run()
     assert len(app.dataframe) == 1
     assert "Dívida bruta" not in app.dataframe[0].value["Indicador"].tolist()
     period = next(
@@ -291,13 +290,9 @@ def test_indicator_groups_individual_selection_and_missing_values(tmp_path):
 
 def test_price_tables_show_only_requested_summary_columns(tmp_path):
     pytest.importorskip("streamlit")
-    from streamlit.testing.v1 import AppTest
 
     database = dashboard_database(tmp_path)
-    app = AppTest.from_file(ROOT / "interface" / "app.py").run()
-    next(field for field in app.text_input if field.label == "Caminho do SQLite").input(
-        str(database)
-    ).run()
+    app = run_dashboard(database)
     next(radio for radio in app.radio if radio.label == "Seção").set_value(
         "Ativos"
     ).run()
@@ -334,7 +329,6 @@ def test_price_tables_show_only_requested_summary_columns(tmp_path):
 
 def test_asset_detail_can_switch_assets_and_return_to_list(tmp_path):
     pytest.importorskip("streamlit")
-    from streamlit.testing.v1 import AppTest
 
     database = dashboard_database(tmp_path)
     with sqlite3.connect(database) as connection:
@@ -347,10 +341,7 @@ def test_asset_detail_can_switch_assets_and_return_to_list(tmp_path):
             "VALUES (2, '2026-02-26', '85', '86', 'BRL', 2)"
         )
 
-    app = AppTest.from_file(ROOT / "interface" / "app.py").run()
-    next(field for field in app.text_input if field.label == "Caminho do SQLite").input(
-        str(database)
-    ).run()
+    app = run_dashboard(database)
     section = next(radio for radio in app.radio if radio.label == "Seção")
     section.set_value("Ativos").run()
     assert not app.dataframe and not app.metric
@@ -400,7 +391,6 @@ def test_asset_detail_can_switch_assets_and_return_to_list(tmp_path):
 
 def test_asset_cards_use_stored_values_and_five_or_ten_year_buttons(tmp_path):
     pytest.importorskip("streamlit")
-    from streamlit.testing.v1 import AppTest
 
     database = dashboard_database(tmp_path)
     with sqlite3.connect(database) as connection:
@@ -418,10 +408,7 @@ def test_asset_cards_use_stored_values_and_five_or_ten_year_buttons(tmp_path):
             [("pl_ratio", "3.8"), ("p_vp", "1.06"), ("dy_12m", "0.0865")],
         )
 
-    app = AppTest.from_file(ROOT / "interface" / "app.py").run()
-    next(field for field in app.text_input if field.label == "Caminho do SQLite").input(
-        str(database)
-    ).run()
+    app = run_dashboard(database)
     next(radio for radio in app.radio if radio.label == "Seção").set_value(
         "Ativos"
     ).run()
@@ -466,30 +453,33 @@ def test_asset_cards_use_stored_values_and_five_or_ten_year_buttons(tmp_path):
     assert not app.exception and not app.error
 
 
-def test_fair_value_page_uses_matching_obm_ratios_and_reference_quote(tmp_path):
+@pytest.mark.parametrize(("metrics", "show_reference_quote", "expected_caption"), [
+    ([("pl_ratio", "10"), ("p_vp", "1.5")], True, "derivado do P/L"),
+    ([
+        ("net_income_ltm", "300"), ("weighted_average_shares_ltm", "100"),
+        ("shareholders_equity", "2400"), ("shares_outstanding", "120"),
+    ], False, "calculado com dados armazenados"),
+])
+def test_fair_value_page_uses_saved_obm_data(tmp_path, metrics, show_reference_quote, expected_caption):
     pytest.importorskip("streamlit")
-    from streamlit.testing.v1 import AppTest
 
     database = dashboard_database(tmp_path)
     with sqlite3.connect(database) as connection:
-        connection.execute(
-            "INSERT INTO market_prices(company_id, price_date, close, high, currency, source_id) "
-            "VALUES (1, '2025-12-31', '30', '31', 'BRL', 2)"
-        )
+        if show_reference_quote:
+            connection.execute(
+                "INSERT INTO market_prices(company_id, price_date, close, high, currency, source_id) "
+                "VALUES (1, '2025-12-31', '30', '31', 'BRL', 2)"
+            )
         connection.executemany(
             "INSERT INTO obm_fundamentals(company_id, metric_code, fiscal_period, value, "
             "upstream_source_code, reference_date, source_id) "
             "VALUES (1, ?, '2025-12-31', ?, 'cvm', '2025-12-31', 3)",
-            [("pl_ratio", "10"), ("p_vp", "1.5")],
+            metrics,
         )
-    app = AppTest.from_file(ROOT / "interface" / "app.py").run()
-    next(field for field in app.text_input if field.label == "Caminho do SQLite").input(
-        str(database)
-    ).run()
+    app = run_dashboard(database)
     next(radio for radio in app.radio if radio.label == "Seção").set_value(
         "Indicadores"
     ).run()
-    next(tab for tab in app.tabs if tab.label == "Preço justo").select()
     cards = [
         block.value for block in app.markdown if 'class="asset-card' in block.value
     ]
@@ -497,27 +487,27 @@ def test_fair_value_page_uses_matching_obm_ratios_and_reference_quote(tmp_path):
     assert "R$ 60,00" in cards[0]
     assert "R$ 36,74" in cards[1]
     assert "-38,76%" in cards[2]
-    assert any("LPA derivado: 3,00 BRL" in caption.value for caption in app.caption)
+    assert any(
+        "LPA de 12 meses: 3,00 BRL" in caption.value and expected_caption in caption.value
+        for caption in app.caption
+    )
     assert not app.exception and not app.error
 
 
 def test_streamlit_rejects_old_database(tmp_path):
     pytest.importorskip("streamlit")
-    from streamlit.testing.v1 import AppTest
 
     database = tmp_path / "old.db"
     with sqlite3.connect(database) as connection:
         connection.execute(
             "CREATE TABLE companies (id INTEGER PRIMARY KEY, ticker TEXT)"
         )
-    app = AppTest.from_file(ROOT / "interface" / "app.py").run()
-    app.text_input[0].input(str(database)).run()
+    app = run_dashboard(database)
     assert any("Banco incompatível" in warning.value for warning in app.warning)
 
 
 def test_asset_search_runs_only_after_submitting_form(tmp_path, monkeypatch):
     pytest.importorskip("streamlit")
-    from streamlit.testing.v1 import AppTest
     import sys
 
     sys.path.insert(0, str(ROOT / "interface"))
@@ -540,10 +530,7 @@ def test_asset_search_runs_only_after_submitting_form(tmp_path, monkeypatch):
     )
 
     database = dashboard_database(tmp_path)
-    app = AppTest.from_file(ROOT / "interface" / "app.py").run()
-    next(field for field in app.text_input if field.label == "Caminho do SQLite").input(
-        str(database)
-    ).run()
+    app = run_dashboard(database)
     next(radio for radio in app.radio if radio.label == "Seção").set_value(
         "Ativos"
     ).run()

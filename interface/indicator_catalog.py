@@ -52,7 +52,6 @@ MAIN_CARD_LABELS = {
     "pl_ratio": "P/L",
     "current_ratio": "Liquidez corrente",
 }
-OTHER_GROUP = "Outros indicadores"
 
 PERCENT_INDICATORS = frozenset({
     "dy_12m", "gross_margin", "ebitda_margin", "operating_margin", "net_margin",
@@ -62,10 +61,3 @@ PERCENT_INDICATORS = frozenset({
 
 def indicator_name(code: str) -> str:
     return INDICATOR_NAMES.get(code, code.replace("_", " ").capitalize())
-
-
-def group_codes(group: str, available_codes: set[str]) -> set[str]:
-    if group == OTHER_GROUP:
-        categorized = {code for codes in INDICATOR_GROUPS.values() for code in codes}
-        return available_codes - categorized
-    return set(INDICATOR_GROUPS[group]) & available_codes

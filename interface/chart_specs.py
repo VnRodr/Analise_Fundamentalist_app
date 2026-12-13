@@ -4,12 +4,12 @@ from analyzer.analytics.price_statistics import PriceSummary
 from analyzer.database.reader import MarketPrice
 
 
-NEUTRAL = "#334155"
-MUTED = "#64748b"
-POSITIVE = "#15803d"
-NEGATIVE = "#b91c1c"
-GRID = "#e5e7eb"
-TEXT = "#334155"
+NEUTRAL = "#3a536d"
+MUTED = "#697586"
+POSITIVE = "#147a48"
+NEGATIVE = "#b83232"
+GRID = "#e5e9ef"
+TEXT = "#606d7e"
 LABEL_SIZE = 15
 
 

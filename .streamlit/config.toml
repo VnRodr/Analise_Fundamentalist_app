@@ -1,9 +1,22 @@
 [theme]
 base = "light"
-primaryColor = "#334155"
-backgroundColor = "#f5f6f7"
+primaryColor = "#202733"
+backgroundColor = "#f5f6f8"
 secondaryBackgroundColor = "#ffffff"
-textColor = "#111827"
-font = "sans serif"
-baseFontSize = 18
-dataframeHeaderTextColor = "#334155"
+textColor = "#202733"
+font = "Inter, sans-serif"
+baseFontSize = 16
+dataframeHeaderTextColor = "#202733"
+borderColor = "#dfe5ec"
+showWidgetBorder = true
+baseRadius = "6px"
+buttonRadius = "6px"
+
+[[theme.fontFaces]]
+family = "Inter"
+url = "app/static/fonts/InterVariable.ttf"
+weight = "100 900"
+style = "normal"
+
+[server]
+enableStaticServing = true

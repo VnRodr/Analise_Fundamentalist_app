@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from datetime import date
 from pathlib import Path
@@ -38,6 +39,14 @@ def rendered_indicator_cards(app):
         if 'class="indicator-card-grid' in block.value
     )
     return markup.split('<div class="indicator-card"')[1:]
+
+
+def history_grid(app):
+    return json.loads(app.get("bidi_component")[0].proto.json)
+
+
+def history_lines(app):
+    return [line for group in history_grid(app)["groups"] for line in group["rows"]]
 
 
 def dashboard_database(tmp_path):
@@ -144,44 +153,32 @@ def test_indicator_values_and_period_filters(tmp_path):
     next(radio for radio in app.radio if radio.label == "Seção").set_value(
         "Indicadores"
     ).run()
-    next(
-        radio for radio in app.tabs[1].radio if radio.label == "Período fiscal"
-    ).set_value("Ano").run()
-    next(field for field in app.selectbox if field.label == "Ano fiscal").select(
-        "2024"
-    ).run()
-    assert app.dataframe[0].value["Período fiscal"].tolist() == ["2024-12-31"]
-    assert app.dataframe[0].value["Indicador"].tolist() == ["Margem líquida"]
-    assert app.dataframe[0].value["Valor"].tolist() == ["1,24%"]
-    assert "Fonte" not in app.dataframe[0].value.columns
-    next(field for field in app.selectbox if field.label == "Ano fiscal").select(
-        "2025"
-    ).run()
-    annual = app.dataframe[0].value
-    assert annual.set_index("Indicador")["Período fiscal"].to_dict() == {
-        "Margem líquida": "2025-12-31",
-        "Liquidez corrente": "2025-06-30",
+    view = "history_view_1"
+    app.radio(key=view).set_value("Ano fiscal").run()
+    app.selectbox(key="history_period_1_4").select("2024").run()
+    lines = history_lines(app)
+    assert [line["label"] for line in lines] == ["Margem líquida"]
+    assert [c["text"] for c in lines[0]["cells"]][:2] == ["1,24%", "31/12/2024"]
+
+    app.selectbox(key="history_period_1_4").select("2025").run()
+    assert {line["code"]: line["cells"][1]["text"] for line in history_lines(app)} == {
+        "net_margin": "31/12/2025", "current_ratio": "30/06/2025",
     }
-    next(
-        field
-        for field in app.toggle
-        if field.label == "Mostrar todos os períodos do ano"
-    ).set_value(True).run()
-    assert app.dataframe[0].value["Indicador"].tolist().count("Margem líquida") == 2
-    assert any("várias datas do ano" in caption.value for caption in app.caption)
-    next(
-        radio for radio in app.tabs[1].radio if radio.label == "Período fiscal"
-    ).set_value("Mês").run()
-    next(field for field in app.selectbox if field.label == "Mês fiscal").select(
-        "2025-06"
-    ).run()
-    monthly = app.dataframe[0].value
-    assert monthly["Período fiscal"].tolist() == ["2025-06-30", "2025-06-30"]
-    assert monthly.set_index("Indicador").loc["Margem líquida", "Valor"] == "2,46%"
+    app.toggle(key="history_dates_1").set_value(True).run()
+    assert [line["label"] for line in history_lines(app)].count("Margem líquida") == 2
+    app.radio(key=view).set_value("Mês fiscal").run()
+    app.selectbox(key="history_period_1_7").select("2025-06").run()
+    monthly = history_lines(app)
+    assert [r["cells"][1]["text"] for r in monthly] == ["30/06/2025", "30/06/2025"]
+    margin = next(r for r in monthly if r["code"] == "net_margin")
+    assert margin["cells"][0]["text"] == "2,46%"
+    app.radio(key="history_format_1").set_value("Detalhados").run()
+    margin = next(r for r in history_lines(app) if r["code"] == "net_margin")
+    assert margin["cells"][0]["text"] == "2,456%"
     assert not app.exception and not app.error
 
 
-def test_indicator_groups_individual_selection_and_missing_values(tmp_path):
+def test_primary_indicators_are_fixed_and_history_can_include_missing_values(tmp_path):
     pytest.importorskip("streamlit")
     import sys
 
@@ -190,17 +187,12 @@ def test_indicator_groups_individual_selection_and_missing_values(tmp_path):
         INDICATOR_GROUPS,
         INDICATOR_NAMES,
         MAIN_INDICATORS,
-        OTHER_GROUP,
-        group_codes,
     )
 
     categorized = [code for codes in INDICATOR_GROUPS.values() for code in codes]
     assert len(categorized) == len(set(categorized))
     assert set(categorized) == set(INDICATOR_NAMES)
     assert set(MAIN_INDICATORS) <= set(categorized)
-    assert group_codes(OTHER_GROUP, {"unknown_metric", "net_margin"}) == {
-        "unknown_metric"
-    }
 
     database = dashboard_database(tmp_path)
     with sqlite3.connect(database) as connection:
@@ -228,63 +220,34 @@ def test_indicator_groups_individual_selection_and_missing_values(tmp_path):
     assert [tab.label for tab in app.tabs] == [
         "Principais", "Histórico completo", "Preço justo",
     ]
-    assert app.dataframe[0].value["Indicador"].tolist() == [
-        "Margem líquida",
-        "Liquidez corrente",
-        "Margem bruta",
-        "Unknown metric",
-    ]
-    assert (
-        app.dataframe[0].value.set_index("Indicador").loc["Margem líquida", "2024"]
-        == "12,00%"
-    )
-    assert len(app.dataframe) == 1
+    assert set(line["label"] for line in history_lines(app)) == {
+        "Margem líquida", "Liquidez corrente", "Margem bruta", "Unknown metric",
+    }
+    assert history_grid(app)["columns"] == ["Atual · 31/12/2025", "2024"]
+    margin = next(r for r in history_lines(app) if r["code"] == "net_margin")
+    assert margin["cells"][1]["text"] == "12,00%"
+    assert margin["cells"][0]["direction"] == "up"
+    assert any("4 anos sem dados ocultados" in caption.value for caption in app.caption)
     cards = rendered_indicator_cards(app)
     assert len(cards) == 2
     assert any("Liquidez corrente" in card for card in cards)
     assert any("Margem líquida" in card for card in cards)
 
-    next(
-        field for field in app.multiselect if field.label == "Adicionar grupos"
-    ).set_value(["Margens"]).run()
-    cards = rendered_indicator_cards(app)
-    assert len(cards) == 3 and any(
-        "Margem bruta" in card and "23,00%" in card for card in cards
-    )
-    next(
-        field
-        for field in app.multiselect
-        if field.label == "Adicionar indicadores individuais"
-    ).set_value(["unknown_metric"]).run()
-    cards = rendered_indicator_cards(app)
-    assert len(cards) == 4 and any("Unknown metric" in card for card in cards)
-
-    app.toggle(key="fundamental_include_missing_1").set_value(True).run()
+    primary = app.tabs[0]
+    assert not primary.expander and not primary.multiselect
+    assert not primary.toggle and not primary.radio
     app.toggle(key="fundamental_history_missing_1").set_value(True).run()
-    assert "Dívida líquida / EBITDA" in app.dataframe[0].value["Indicador"].tolist()
-    assert (
-        app.dataframe[0]
-        .value.set_index("Indicador")
-        .loc["Dívida líquida / EBITDA", "Atual"]
-        == "Ausente"
-    )
-    next(
-        field for field in app.multiselect if field.label == "Adicionar grupos"
-    ).set_value(["Margens", "Dívida e liquidez"]).run()
-    cards = rendered_indicator_cards(app)
-    assert any("Dívida bruta" in card and "Ausente" in card for card in cards)
-    app.toggle(key="fundamental_include_missing_1").set_value(False).run()
-    app.toggle(key="fundamental_history_missing_1").set_value(False).run()
-    assert len(app.dataframe) == 1
-    assert "Dívida bruta" not in app.dataframe[0].value["Indicador"].tolist()
-    period = next(
-        control
-        for control in app.segmented_control
-        if control.label == "Anos anteriores"
-    )
+    assert history_grid(app)["columns"][-1] == "2020"
+    debt = next(r for r in history_lines(app) if r["code"] == "net_debt_ebitda")
+    assert debt["cells"][0]["text"] == "—"
+    assert rendered_indicator_cards(app) == cards
+    period = app.segmented_control(key="indicator_history_years_1")
     assert period.options == ["5 anos", "10 anos"]
     period.set_value("10 anos").run()
-    assert "2015" in app.dataframe[0].value.columns
+    assert "2015" in history_grid(app)["columns"]
+    app.toggle(key="fundamental_history_missing_1").set_value(False).run()
+    assert all(r["code"] != "gross_debt" for r in history_lines(app))
+    assert "2015" not in history_grid(app)["columns"]
     assert not app.exception and not app.error
 
 
@@ -305,24 +268,16 @@ def test_price_tables_show_only_requested_summary_columns(tmp_path):
         "Resumo do ativo",
         "Evolução do preço",
         "Comparação anual",
-        "Resumo mensal",
-        "Cotações diárias",
         "Atualizar dados deste ativo pela OBM",
     ]
-    annual, monthly, daily = (table.value for table in app.dataframe)
+    annual = app.dataframe[0].value
     assert annual.columns.tolist() == [
         "Ano",
         "Média dos fechamentos",
         "Maior fechamento",
         "Maior máxima diária",
     ]
-    assert monthly.columns.tolist() == [
-        "Mês",
-        "Média dos fechamentos",
-        "Maior fechamento",
-        "Maior máxima diária",
-    ]
-    assert "Fonte" not in daily.columns
+    assert "Fonte" not in annual.columns
     assert not any("api.obm.com.br" in caption.value for caption in app.caption)
     assert not app.exception and not app.error
 
@@ -350,9 +305,9 @@ def test_asset_detail_can_switch_assets_and_return_to_list(tmp_path):
     ).run()
     assert (
         next(radio for radio in app.radio if radio.label == "Seção").value
-        == "Detalhes do ativo"
+        == "Ativos"
     )
-    assert any(header.value.startswith("TEST3 ·") for header in app.header)
+    assert any("<h1>TEST3</h1>" in block.value for block in app.markdown)
     assert any(
         "R$ 60,00" in block.value
         for block in app.markdown
@@ -367,7 +322,7 @@ def test_asset_detail_can_switch_assets_and_return_to_list(tmp_path):
     next(field for field in app.selectbox if field.label == "Trocar de ativo").select(
         "OTHER4"
     ).run()
-    assert any(header.value.startswith("OTHER4 ·") for header in app.header)
+    assert any("<h1>OTHER4</h1>" in block.value for block in app.markdown)
     assert any(
         "R$ 85,00" in block.value
         for block in app.markdown
@@ -419,8 +374,10 @@ def test_asset_cards_use_stored_values_and_five_or_ten_year_buttons(tmp_path):
         block.value for block in app.markdown if 'class="asset-card' in block.value
     ]
     assert len(cards) == 5
-    assert "R$ 60,00" in cards[0] and "-1,64%" in cards[0]
-    assert "+57,14%" in cards[1] and "Base ajustada" in cards[1]
+    assert all('class="asset-card__detail"' not in card for card in cards)
+    assert "R$ 60,00" in cards[0] and "↓ -1,64% no dia" in cards[0]
+    assert 'title="Último pregão: 26/02/2026"' in cards[0]
+    assert "+57,14%" in cards[1] and 'title="Base ajustada' in cards[1]
     assert "3,80" in cards[2] and "P/L" in cards[2]
     assert "1,06" in cards[3] and "P/VP" in cards[3]
     assert "8,65%" in cards[4] and "DY (12M)" in cards[4]
@@ -545,19 +502,46 @@ def test_asset_search_runs_only_after_submitting_form(tmp_path, monkeypatch):
     ).run()
     assert (
         next(radio for radio in app.radio if radio.label == "Seção").value
-        == "Detalhes do ativo"
+        == "Ativos"
     )
     assert calls == [("Weg", 1)]
     next(
         button for button in app.button if button.label == "← Voltar aos ativos"
     ).click().run()
     next(
-        button for button in app.button if button.label == "Selecionar ativo"
+        button for button in app.button if button.label == "Abrir ativo"
     ).click().run()
     assert (
         next(radio for radio in app.radio if radio.label == "Seção").value
-        == "Detalhes do ativo"
+        == "Ativos"
     )
-    assert any(header.value.startswith("WEGE3 ·") for header in app.header)
+    assert any("<h1>WEGE3</h1>" in block.value for block in app.markdown)
     assert calls == [("Weg", 1)]
+    assert not app.exception and not app.error
+
+
+def test_logs_present_operation_and_complete_error_without_raw_urls(tmp_path):
+    pytest.importorskip("streamlit")
+    database = dashboard_database(tmp_path)
+    message = "A OBM negou o acesso à consulta. " * 20
+    with sqlite3.connect(database) as connection:
+        connection.executemany(
+            "INSERT INTO import_logs(source_id, started_at, finished_at, status, records_count, "
+            "error_message, request_uri) VALUES (3, ?, ?, ?, ?, ?, ?)",
+            [
+                ("2026-02-27T10:00:00Z", "2026-02-27T10:01:00Z", "SUCCESS", 12, None,
+                 "https://api.obm.com.br/v1/equities/TEST3/prices?page=1"),
+                ("2026-02-27T10:02:00Z", "2026-02-27T10:03:00Z", "FAILED", 0, message,
+                 "https://api.obm.com.br/v1/equities/TEST3/fundamentals"),
+            ],
+        )
+    app = run_dashboard(database)
+    app.radio(key="section").set_value("Atualizações e logs").run()
+    table = app.dataframe[0].value
+    assert table.columns.tolist() == ["Data", "Ativo", "Operação", "Situação", "Mensagem"]
+    assert table["Ativo"].tolist() == ["TEST3", "TEST3"]
+    assert table["Operação"].tolist() == ["Fundamentos", "Cotações"]
+    assert table["Situação"].tolist() == ["! Erro", "✓ Concluída"]
+    assert any(item.value.strip() == message.strip() for item in app.text)
+    assert "api.obm.com.br" not in table.to_string()
     assert not app.exception and not app.error

@@ -1,0 +1,71 @@
+.history-grid {
+  color: #202733;
+  font: 14px/1.4 var(--st-font, system-ui, sans-serif);
+}
+.scroller {
+  max-height: 37rem;
+  overflow: auto;
+  border: 1px solid #dfe5ec;
+  border-radius: .65rem;
+  background: white;
+}
+table {
+  width: 100%;
+  border-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+th, td {
+  padding: 16px 13px;
+  text-align: right;
+  white-space: nowrap;
+  border-bottom: 1px solid #e5e9ef;
+  font-weight: 400;
+}
+thead th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: #f3f5f8;
+  color: #3a536d;
+  font-size: .85rem;
+  font-weight: 650;
+}
+thead th:first-child, .metric th {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 8rem;
+  width: clamp(8rem, 19vw, 14rem);
+  max-width: 14rem;
+  text-align: left;
+  white-space: normal;
+  background: #fff;
+  border-right: 1px solid #e5e9ef;
+}
+thead th:first-child { z-index: 4; background: #f3f5f8; }
+.metric td { min-width: 5rem; }
+.current { background: #f3f5f8; font-weight: 650; }
+thead .current { background: #e5e9ef; }
+th[scope="rowgroup"] { padding: 0; background: #f1f3f6; text-align: left; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+button:focus-visible, .scroller:focus-visible { outline: 2px solid #475569; outline-offset: -2px; }
+.group-toggle { position: sticky; left: 0; padding: .45rem .75rem; font-weight: 650; }
+.group-toggle::before { content: "▾"; margin-right: .45rem; }
+.collapsed .group-toggle::before { content: "▸"; }
+.collapsed .metric { display: none; }
+.metric { cursor: pointer; }
+.metric-button { width: 100%; padding: 0; text-align: left; overflow-wrap: anywhere; }
+.metric-button small, td small { display: block; font-size: .76rem; color: #606d7e; }
+.metric:hover > *, .metric:focus-within > * { background: #f3f5f8; }
+.metric.selected > * { background: #eaf0f6; }
+.metric.selected th { box-shadow: inset 3px 0 #3a536d; }
+.arrow { margin-left: .3rem; font-size: .68rem; }
+.up { color: #147a48; }
+.down { color: #b83232; }
+.flat, .missing { color: #606d7e; }
+.info { padding: 0 .15rem 0 .35rem; }
+.help { margin: 0 0 .4rem; color: #475569; font-size: .85rem; }
+@media (max-width: 600px) {
+  th, td { padding: .45rem .55rem; }
+  thead th:first-child, .metric th { width: 8rem; }
+}

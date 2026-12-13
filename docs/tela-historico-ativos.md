@@ -1,6 +1,6 @@
 # Tela de pesquisa e histórico de ativos
 
-Atualizado em 03/12/2026. A [interface atual](interface-mvp5.md) implementa busca por nome/ticker e gráficos históricos de preços. A [OBM continua sendo a única fonte externa](fonte-unica-obm.md). A tecnologia escolhida é **Python, Streamlit e ECharts**, com coleta em Java.
+Atualizado em 13/12/2026. A [interface atual](interface-mvp5.md) implementa busca por nome/ticker e gráficos históricos de preços. A [OBM continua sendo a única fonte externa](fonte-unica-obm.md). A tecnologia escolhida é **Python, Streamlit e ECharts**, com coleta em Java. A referência visual é [analise-b3.fig, do OpenPencil](design/analise-b3.fig).
 
 ## O que a pessoa deve conseguir fazer
 
@@ -30,23 +30,23 @@ O fim padrão do intervalo é a **data da última cotação disponível no SQLit
 | Série temporal | Fechamento ajustado quando disponível, com zoom, tooltip por pregão e área preenchida; fechamento bruto em opção separada. Nunca misturar bases na mesma linha. |
 | Comparação anual | Média do fechamento **bruto**, maior fechamento bruto e maior máxima diária bruta por ano, usando `summarize_prices(..., "year")`. A tabela não exibe as colunas de recorte nem de número de pregões. Avisos de cobertura da janela continuam fora dela. Não sobrepor valores ajustados e brutos como se fossem equivalentes. |
 | Resumo do intervalo | Média dos fechamentos, maior fechamento, maior máxima diária e suas datas quando disponíveis, calculados pelo Python sobre os pregões selecionados. |
-| Fundamentos de ações | Cartões de indicadores principais e tabela histórica com rolagem interna. Os filtros por ano ou mês fiscal, a inclusão opcional de valores ausentes e a escolha de grupos ou métricas individuais permanecem disponíveis. |
+| Fundamentos de ações | Cartões de indicadores principais e tabela histórica com rolagem interna. O histórico oferece filtros por ano ou mês fiscal e a opção de incluir valores ausentes. |
 
 Os cálculos usam `Decimal` e todos os pregões disponíveis no intervalo. O gráfico pode otimizar a renderização, mas não deve alterar a série usada nas estatísticas. A tela mostra quando o fechamento ajustado ou a máxima diária estiverem ausentes; veja as [bases de preço armazenadas](coleta-obm.md). Médias e máximas brutas entre anos são valores nominais e podem ser afetadas por desdobramentos e outros eventos; a série ajustada é a referência visual para evolução de longo prazo. Os dados já coletados podem ser consultados mesmo sem conexão.
 
 Na página do ativo, cada bloco pode ser recolhido individualmente, inclusive os dois gráficos. Os gráficos são renderizados em SVG, com eixos, legenda e tooltip em fonte maior. A comparação anual nomeia explicitamente a média dos fechamentos na legenda. A variação de 12 meses compara o último fechamento armazenado com o primeiro pregão até 14 dias após a data de um ano antes; usa dois preços ajustados quando ambos existem e, caso contrário, dois preços brutos. Sem essa cobertura, mostra **Ausente**. P/L e P/VP são mostrados como razões; DY é convertido da razão decimal da OBM para porcentagem somente na tela.
 
-O resumo mensal também omite a contagem de pregões; a tabela de cotações diárias não exibe a coluna de fonte. URI e data de coleta seguem preservadas no banco para rastreabilidade.
+A tela atual reúne resumo, evolução do preço, comparação anual e atualização; não apresenta tabelas mensal ou diária. URI e data de coleta seguem preservadas no banco para rastreabilidade.
 
-Na aba **Histórico completo**, **Atual** indica o registro fiscal mais recente de cada indicador e as colunas anuais mostram o último registro disponível em cada ano, com 5 ou 10 anos anteriores selecionáveis. A tabela tem altura fixa e rolagem interna. Ao filtrar um ano ou mês, ela volta a mostrar os registros e datas exatas, inclusive múltiplos períodos quando a opção correspondente está ativa. A aba **Principais** mostra cartões por grupo, mantendo a escolha de grupos e métricas individuais. Percentuais conhecidos são convertidos de razão decimal para porcentagem somente na tela.
+Na aba **Histórico completo**, os controles reúnem título, janela de 5 ou 10 anos, **Mostrar ausentes** e filtros por ano ou mês fiscal. O comparativo anual agrupa os indicadores por tema e deixa cada grupo recolhível. Valores monetários incluem unidade, formato abreviado ou detalhado e tooltip com o valor completo. A coluna **Atual** informa a data fiscal de referência. Setas e cores indicam a direção frente ao período fiscal comparável anterior; o tooltip mostra a variação percentual quando calculável. Anos sem dados são ocultados automaticamente, com a contagem abaixo da tabela, e **Mostrar ausentes** os revela. Selecionar uma linha abre o gráfico do indicador. A OBM não fornece médias setoriais para esses dados. Os filtros fiscais mostram as datas exatas e permitem ver todos os períodos disponíveis. A aba **Principais** mostra os cartões dos indicadores principais com valor disponível, agrupados por tema.
 
-A página **Preço justo** calcula o número de Graham somente para ações com P/L e P/VP positivos do mesmo período e da mesma data de referência, usando uma cotação bruta da OBM no máximo sete dias antes dessa data. O Python deriva LPA e VPA desses múltiplos e calcula `√(22,5 × LPA × VPA)` com `Decimal`; a diferença percentual compara o resultado à última cotação armazenada. A página mostra todas as datas usadas e deixa o cálculo ausente quando faltam dados compatíveis. Essa regra não estima todos os fatores que determinam o valor de uma empresa.
+A aba **Preço justo**, dentro de **Indicadores**, mostra o número de Graham com os insumos compatíveis disponíveis no banco. Prioriza LPA de 12 meses e VPA publicados; pode calculá-los com lucro de 12 meses/média ponderada de ações e patrimônio/ações no fechamento. Quando esses insumos faltam, pode derivar os valores por ação de múltiplos e cotação compatíveis. As regras completas e motivos de indisponibilidade estão na [documentação da interface](interface-mvp5.md). O painel separa os três cartões da explicação da fórmula e da origem dos valores usados. Essa regra matemática não é previsão nem recomendação.
 
 ## Estado da implementação
 
 1. **Implementado:** pesquisa paginada, seleção de ativo, coleta acionada pela tela, cartões de resumo, série temporal com zoom e comparação anual. Fundamentos OBM aparecem em tabela somente para ações.
 2. **Implementado:** botões de 5 e 10 anos, data final selecionável, cartões de cotação e fundamentos, aviso para janela parcial e anos sem dados; bases bruta e ajustada em opções separadas no gráfico.
-3. **Pendente:** coleta em segundo plano com progresso por página. Verificação visual em navegador e cobertura com ativos reais de diferentes profundidades históricas também permanecem pendentes.
+3. **Pendente:** coleta em segundo plano com progresso por página. A navegação desktop e mobile foi verificada em navegador em 13/12/2026; ampliar os casos de cobertura histórica e falhas de coleta real continua pendente.
 
 ## Tecnologia escolhida
 

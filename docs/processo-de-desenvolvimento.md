@@ -7,7 +7,7 @@ Este documento adapta práticas de produto, UX, arquitetura e qualidade ao escop
 - Planejar o trabalho em incrementos pequenos, com objetivo, critérios de aceite e resultado demonstrável. O formato Scrum pode ser usado de maneira leve; não há necessidade de cerimônias ou papéis fixos em um projeto individual.
 - Tratar a OBM como única API externa de dados financeiros. Java é o cliente/coletor CLI; a aplicação não expõe hoje uma API HTTP própria.
 - Manter as fronteiras atuais: Java coordena coleta e gravação; SQLite é o contrato local; Python calcula análises; Streamlit apresenta e solicita operações.
-- Usar Figma para especificar mudanças relevantes de tela antes de implementá-las. Ajustes pequenos de texto, espaçamento ou correção visual podem seguir diretamente no Streamlit quando o comportamento e o padrão visual já estiverem definidos. A documentação e o código continuam sendo as fontes do comportamento real.
+- Usar OpenPencil para especificar mudanças relevantes de tela antes de implementá-las. Ajustes pequenos de texto, espaçamento ou correção visual podem seguir diretamente no Streamlit quando o comportamento e o padrão visual já estiverem definidos. A documentação e o código continuam sendo as fontes do comportamento real.
 - Não apresentar fundamento publicado pela OBM como cálculo próprio, nem resultado matemático como recomendação de investimento.
 
 ## Priorização e planejamento do MVP
@@ -69,7 +69,7 @@ Os requisitos completos devem ser expandidos quando o escopo correspondente for 
 
 ## Design de telas e critérios UX
 
-Para uma tela ou fluxo relevante, documente objetivo, ator, entrada, saída, estados e critérios de aceite; então desenhe os estados no Figma antes do código. O arquivo de design deve ser referenciado na tarefa/documentação, com componentes e tokens reutilizados. A proporção áurea/Fibonacci pode orientar ritmo e espaçamento quando fizer sentido visual; não é regra rígida nem substitui testes de leitura, responsividade ou acessibilidade.
+Para uma tela ou fluxo relevante, documente objetivo, ator, entrada, saída, estados e critérios de aceite; então desenhe os estados no OpenPencil antes do código. O arquivo de design deve ser referenciado na tarefa/documentação, com componentes e tokens reutilizados. A proporção áurea/Fibonacci pode orientar ritmo e espaçamento quando fizer sentido visual; não é regra rígida nem substitui testes de leitura, responsividade ou acessibilidade.
 
 Considere os seguintes estados, conforme aplicáveis à seção:
 
@@ -145,7 +145,7 @@ As responsabilidades abaixo são funções de revisão, não exigência de uma e
 | --- | --- |
 | Produto | Objetivo, usuário, prioridade, requisitos e critérios de aceite. |
 | Arquitetura | Fronteiras Java/Python/SQLite/Streamlit, modelo de dados, segurança e decisões técnicas. |
-| UX/UI | Fluxos, Figma, estados, acessibilidade, consistência visual e responsividade. |
+| UX/UI | Fluxos, OpenPencil, estados, acessibilidade, consistência visual e responsividade. |
 | Backend/coleta | Integração OBM, validação, domínio, SQL e logs no coletor Java. |
 | Análise/frontend | Consultas e cálculos Python, interface Streamlit e estados reativos. |
 | QA | Estratégia de teste, cenários negativos, regressão, acessibilidade e evidências de aceite. |

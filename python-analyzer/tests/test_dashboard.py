@@ -268,7 +268,7 @@ def test_price_tables_show_only_requested_summary_columns(tmp_path):
         "Resumo do ativo",
         "Evolução do preço",
         "Comparação anual",
-        "Atualizar dados deste ativo pela OBM",
+        "Atualizar dados deste ativo",
     ]
     annual = app.dataframe[0].value
     assert annual.columns.tolist() == [
@@ -373,7 +373,7 @@ def test_asset_cards_use_stored_values_and_five_or_ten_year_buttons(tmp_path):
     cards = [
         block.value for block in app.markdown if 'class="asset-card' in block.value
     ]
-    assert len(cards) == 5
+    assert len(cards) == 6
     assert all('class="asset-card__detail"' not in card for card in cards)
     assert "R$ 60,00" in cards[0] and "↓ -1,64% no dia" in cards[0]
     assert 'title="Último pregão: 26/02/2026"' in cards[0]
@@ -381,6 +381,7 @@ def test_asset_cards_use_stored_values_and_five_or_ten_year_buttons(tmp_path):
     assert "3,80" in cards[2] and "P/L" in cards[2]
     assert "1,06" in cards[3] and "P/VP" in cards[3]
     assert "8,65%" in cards[4] and "DY (12M)" in cards[4]
+    assert "EBITDA (12M)" in cards[5] and "Ausente" in cards[5]
     period = next(
         control
         for control in app.segmented_control
@@ -405,19 +406,19 @@ def test_asset_cards_use_stored_values_and_five_or_ten_year_buttons(tmp_path):
         if 'class="asset-card' in block.value
     )
     assert any(
-        "Não há pregões armazenados nessa janela" in info.value for info in app.info
+        "Não há pregões nessa janela" in info.value for info in app.info
     )
     assert not app.exception and not app.error
 
 
-@pytest.mark.parametrize(("metrics", "show_reference_quote", "expected_caption"), [
-    ([("pl_ratio", "10"), ("p_vp", "1.5")], True, "derivado do P/L"),
+@pytest.mark.parametrize(("metrics", "show_reference_quote"), [
+    ([("pl_ratio", "10"), ("p_vp", "1.5")], True),
     ([
         ("net_income_ltm", "300"), ("weighted_average_shares_ltm", "100"),
         ("shareholders_equity", "2400"), ("shares_outstanding", "120"),
-    ], False, "calculado com dados armazenados"),
+    ], False),
 ])
-def test_fair_value_page_uses_saved_obm_data(tmp_path, metrics, show_reference_quote, expected_caption):
+def test_fair_value_page_uses_saved_obm_data(tmp_path, metrics, show_reference_quote):
     pytest.importorskip("streamlit")
 
     database = dashboard_database(tmp_path)
@@ -444,8 +445,8 @@ def test_fair_value_page_uses_saved_obm_data(tmp_path, metrics, show_reference_q
     assert "R$ 60,00" in cards[0]
     assert "R$ 36,74" in cards[1]
     assert "-38,76%" in cards[2]
-    assert any(
-        "LPA de 12 meses: 3,00 BRL" in caption.value and expected_caption in caption.value
+    assert not any(
+        "LPA de 12 meses:" in caption.value
         for caption in app.caption
     )
     assert not app.exception and not app.error
@@ -542,6 +543,153 @@ def test_logs_present_operation_and_complete_error_without_raw_urls(tmp_path):
     assert table["Ativo"].tolist() == ["TEST3", "TEST3"]
     assert table["Operação"].tolist() == ["Fundamentos", "Cotações"]
     assert table["Situação"].tolist() == ["! Erro", "✓ Concluída"]
-    assert any(item.value.strip() == message.strip() for item in app.text)
+    assert any(item.value.strip() == message.replace("OBM", "fonte de dados").strip() for item in app.text)
     assert "api.obm.com.br" not in table.to_string()
+    assert "OBM" not in table.to_string()
     assert not app.exception and not app.error
+
+
+def test_indicator_history_displays_ebitda_fallback_and_calculation_tooltip(tmp_path):
+    pytest.importorskip("streamlit")
+    database = dashboard_database(tmp_path)
+    with sqlite3.connect(database) as connection:
+        connection.executemany(
+            "INSERT INTO obm_fundamentals(company_id, metric_code, fiscal_period, value, "
+            "upstream_source_code, reference_date, source_id) "
+            "VALUES (1, ?, '2025-12-31', ?, 'cvm', '2026-02-27', 3)",
+            [("ebitda_ltm", None), ("ebit_ltm", "400000000.10"),
+             ("depreciation_ltm", "50000000.02"), ("amortization_ltm", "30000000.03")],
+        )
+    app = run_dashboard(database)
+    app.radio(key="section").set_value("Indicadores").run()
+    line = next(row for row in history_lines(app) if row["code"] == "ebitda_ltm")
+    cell = line["cells"][0]
+    assert cell["text"] == "R$ 480,00 mi"
+    assert "480.000.000,15" in cell["tip"]
+    assert "Calculado a partir das contas dos últimos 12 meses" in cell["tip"]
+    assert not app.exception and not app.error
+
+
+@pytest.mark.parametrize(("published", "include_inputs", "expected", "hint"), [
+    (None, True, "R$ 480,0 mi", "Calculado a partir das contas dos últimos 12 meses"),
+    ("omitted", True, "R$ 480,0 mi", "Calculado a partir das contas dos últimos 12 meses"),
+    ("123456789.12", True, "R$ 123,5 mi", "Valor publicado"),
+    ("0", True, "R$ 0", "Valor publicado"),
+    ("-1000000", True, "R$ -1,0 mi", "Valor publicado"),
+    (None, False, "Ausente", "Depreciação e amortização de 12 meses indisponíveis"),
+])
+def test_asset_summary_displays_published_or_calculated_ebitda(tmp_path, published, include_inputs, expected, hint):
+    pytest.importorskip("streamlit")
+    database = dashboard_database(tmp_path)
+    metrics = [("ebitda_ltm", published)] if published != "omitted" else []
+    if include_inputs:
+        metrics += [("ebit_ltm", "400000000.10"), ("depreciation_ltm", "50000000.02"),
+                    ("amortization_ltm", "30000000.03")]
+    with sqlite3.connect(database) as connection:
+        connection.executemany(
+            "INSERT INTO obm_fundamentals(company_id, metric_code, fiscal_period, value, "
+            "upstream_source_code, reference_date, source_id) "
+            "VALUES (1, ?, '2025-12-31', ?, 'cvm', '2026-02-27', 3)", metrics,
+        )
+        # Um valor antigo não deve ocultar a ausência ou o cálculo no período atual.
+        connection.execute(
+            "INSERT INTO obm_fundamentals(company_id, metric_code, fiscal_period, value, "
+            "upstream_source_code, reference_date, source_id) "
+            "VALUES (1, 'ebitda_ltm', '2024-12-31', '900000000', 'cvm', '2026-02-27', 3)"
+        )
+    app = run_dashboard(database)
+    app.radio(key="section").set_value("Ativos").run()
+    app.selectbox(key="collected_asset_choice").select("TEST3").run()
+    card = next(block.value for block in app.markdown if 'aria-label="EBITDA (12M)"' in block.value)
+    assert expected in card and hint in card
+    assert "Período fiscal: 31/12/2025" in card
+    assert ('asset-card--negative' in card) == (published == "-1000000")
+    assert 'class="asset-card__detail"' not in card
+    if include_inputs and published in (None, "omitted"):
+        assert "R$ 480.000.000,15" in card
+    observed = [row for row in list_obm_fundamentals(database, 1)
+                if row["metric_code"] == "ebitda_ltm" and row["fiscal_period"] == "2025-12-31"]
+    if published == "omitted":
+        assert observed == []
+    else:
+        assert observed[0]["value"] == published
+    assert not app.exception and not app.error
+
+
+def test_asset_ebitda_can_be_calculated_without_price_history(tmp_path):
+    pytest.importorskip("streamlit")
+    database = dashboard_database(tmp_path)
+    with sqlite3.connect(database) as connection:
+        connection.execute("DELETE FROM market_prices")
+        connection.executemany(
+            "INSERT INTO obm_fundamentals(company_id, metric_code, fiscal_period, value, "
+            "upstream_source_code, reference_date, source_id) "
+            "VALUES (1, ?, '2025-12-31', ?, 'cvm', '2026-02-27', 3)",
+            [("ebitda_ltm", None), ("ebit_ltm", "400000000.10"), ("depreciation_amortization_ltm", "80000000.05")],
+        )
+    app = run_dashboard(database)
+    app.radio(key="section").set_value("Ativos").run()
+    app.selectbox(key="collected_asset_choice").select("TEST3").run()
+    card = next(block.value for block in app.markdown if 'aria-label="EBITDA (12M)"' in block.value)
+    assert "R$ 480,0 mi" in card and "Calculado" in card
+    assert any("Sem cotações para este ativo" in info.value for info in app.info)
+    assert not app.exception and not app.error
+
+
+@pytest.mark.parametrize("asset_type", ["bdrs", "fiis", "etfs"])
+def test_asset_summary_only_shows_ebitda_for_equities(tmp_path, asset_type):
+    pytest.importorskip("streamlit")
+    database = dashboard_database(tmp_path)
+    with sqlite3.connect(database) as connection:
+        connection.execute("UPDATE companies SET asset_type = ? WHERE id = 1", (asset_type,))
+    app = run_dashboard(database)
+    app.radio(key="section").set_value("Ativos").run()
+    app.selectbox(key="collected_asset_choice").select("TEST3").run()
+    cards = [block.value for block in app.markdown if 'class="asset-card' in block.value]
+    assert len(cards) == 5
+    assert all("EBITDA" not in card for card in cards)
+    assert not app.exception and not app.error
+
+
+def test_indicators_can_switch_assets_and_keep_the_selection_after_filtering(tmp_path):
+    pytest.importorskip("streamlit")
+    database = dashboard_database(tmp_path)
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "INSERT INTO companies(ticker, market, name, sector, currency, asset_type, source_id) "
+            "VALUES ('OTHER4', 'B3', 'Outra empresa', 'Industrial', 'BRL', 'equities', 1)"
+        )
+        connection.execute(
+            "INSERT INTO market_prices(company_id, price_date, close, high, currency, source_id) "
+            "VALUES (2, '2026-02-26', '120', '121', 'BRL', 2)"
+        )
+        connection.executemany(
+            "INSERT INTO obm_fundamentals(company_id, metric_code, fiscal_period, value, "
+            "upstream_source_code, reference_date, source_id) "
+            "VALUES (?, ?, '2025-12-31', ?, 'cvm', '2026-02-27', 3)",
+            [(1, "eps_ltm", "3"), (1, "vpa", "20"), (2, "eps_ltm", "6"),
+             (2, "vpa", "40"), (2, "net_margin", "0.25")],
+        )
+    app = run_dashboard(database)
+    app.radio(key="section").set_value("Indicadores").run()
+    # OTHER4 vem primeiro na ordem alfabética. Trocar várias vezes deve atualizar
+    # título, cartões, histórico, Graham e o destino do botão Atualizar juntos.
+    for company_id, ticker, margin, quote, fair in (
+        (1, "TEST3", "15,00%", "R$ 60,00", "R$ 36,74"),
+        (2, "OTHER4", "25,00%", "R$ 120,00", "R$ 73,48"),
+        (1, "TEST3", "15,00%", "R$ 60,00", "R$ 36,74"),
+    ):
+        app.selectbox(key="company_indicators").select(company_id).run()
+        assert app.selectbox(key="company_indicators").value == company_id
+        assert any(f"<h1>{ticker}</h1>" in block.value for block in app.markdown)
+        assert margin in "".join(rendered_indicator_cards(app))
+        line = next(row for row in history_lines(app) if row["code"] == "net_margin")
+        assert line["cells"][0]["text"] == margin
+        assert app.button(key=f"refresh_fundamentals_{company_id}")
+        assert any(item.value == f"{ticker} · Fórmula de Graham" for item in app.subheader)
+        cards = [block.value for block in app.markdown if 'class="asset-card' in block.value]
+        assert quote in cards[0] and fair in cards[1]
+        app.toggle(key=f"fundamental_history_missing_{company_id}").set_value(True).run()
+        assert app.selectbox(key="company_indicators").value == company_id
+        assert any(f"<h1>{ticker}</h1>" in block.value for block in app.markdown)
+        assert not app.exception and not app.error

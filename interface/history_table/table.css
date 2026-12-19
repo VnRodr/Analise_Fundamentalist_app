@@ -1,8 +1,13 @@
 .history-grid {
+  min-inline-size: 0;
+  max-inline-size: 100%;
   color: #202733;
   font: 14px/1.4 var(--st-font, system-ui, sans-serif);
 }
 .scroller {
+  box-sizing: border-box;
+  inline-size: 100%;
+  max-inline-size: 100%;
   max-height: 37rem;
   overflow: auto;
   border: 1px solid #dfe5ec;

@@ -81,6 +81,8 @@ def _cell(row: dict | None, observations: dict, currency: str, detailed: bool) -
     code, period = row["metric_code"], row["fiscal_period"]
     short, full = _compact_indicator_value(code, row["value"], currency, digits=2)
     cell = {"text": full if detailed else short, "tip": f"{full} · {_date_label(period)}"}
+    if row.get("value_origin") == "calculated":
+        cell["tip"] += " · Calculado a partir das contas dos últimos 12 meses"
     fiscal_date = date.fromisoformat(period)
     previous_date = years_before(fiscal_date, 1)
     if fiscal_date.day == monthrange(fiscal_date.year, fiscal_date.month)[1]:
@@ -171,8 +173,7 @@ def show_indicator_history(rows: list[dict], company: dict) -> None:
     with st.container(key="indicator-history-controls"):
         heading, window, missing, filters = st.columns([1.55, 1.15, 1.05, .8], vertical_alignment="center")
         heading.subheader("Histórico de indicadores", anchor=False)
-        include_missing = missing.toggle("Mostrar ausentes", key=f"fundamental_history_missing_{company_id}",
-                                         help="Inclui indicadores e anos sem valor registrado.")
+        include_missing = missing.toggle("Mostrar ausentes", key=f"fundamental_history_missing_{company_id}")
         with filters.popover("Filtros", icon=":material/tune:"):
             mode = st.radio("Visualização", ("Comparativo anual", "Ano fiscal", "Mês fiscal"),
                             key=f"history_view_{company_id}")
@@ -194,13 +195,13 @@ def show_indicator_history(rows: list[dict], company: dict) -> None:
     data, series, hidden = history_table(rows, company["currency"], years, include_missing,
                                         detail == "Detalhados", period, all_dates)
     if not data["groups"]:
-        st.info("Sem indicadores com valor nesse período. Ative Mostrar ausentes para consultar os registros.")
+        st.info("Sem indicadores com valor nesse período.")
         return
     choice = _table(data=data, key=f"history_grid_{company_id}", on_indicator_change=lambda: None)
     note = "— Valor ausente"
     if hidden:
         note += f" · {hidden} " + ("ano sem dados ocultado" if hidden == 1 else "anos sem dados ocultados")
-    st.caption(f"{note} · Selecione uma linha para ver o gráfico.")
+    st.caption(note)
     code = choice.indicator
     if isinstance(code, str) and code in series:
         name = indicator_name(code)

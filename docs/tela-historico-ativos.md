@@ -26,7 +26,7 @@ O fim padrão do intervalo é a **data da última cotação disponível no SQLit
 | Elemento | Conteúdo e regra |
 | --- | --- |
 | Cabeçalho | Nome, ticker, classe, última cotação armazenada, data e moeda. |
-| Cartões do ativo | Cotação bruta e variação frente ao pregão anterior recente; variação de 12 meses; P/L, P/VP e DY de 12 meses publicados pela OBM. Mostrar o pregão ou período fiscal e **Ausente** quando faltar dado. |
+| Cartões do ativo | Cotação bruta e variação frente ao pregão anterior recente; variação de 12 meses; P/L, P/VP e DY de 12 meses publicados pela OBM. Para ações, EBITDA de 12 meses publicado ou calculado com insumos compatíveis. Pregão/período, valor monetário completo e identificação do cálculo ficam no tooltip; mostrar **Ausente** com motivo quando faltar insumo. O resumo das ações também funciona sem cotações. |
 | Série temporal | Fechamento ajustado quando disponível, com zoom, tooltip por pregão e área preenchida; fechamento bruto em opção separada. Nunca misturar bases na mesma linha. |
 | Comparação anual | Média do fechamento **bruto**, maior fechamento bruto e maior máxima diária bruta por ano, usando `summarize_prices(..., "year")`. A tabela não exibe as colunas de recorte nem de número de pregões. Avisos de cobertura da janela continuam fora dela. Não sobrepor valores ajustados e brutos como se fossem equivalentes. |
 | Resumo do intervalo | Média dos fechamentos, maior fechamento, maior máxima diária e suas datas quando disponíveis, calculados pelo Python sobre os pregões selecionados. |

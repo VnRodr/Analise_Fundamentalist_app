@@ -17,14 +17,14 @@
 - Ferramenta educacional e analítica. Não gere recomendação automática de compra ou venda nem apresente valor estimado como preço garantido.
 - O coletor Java descobre ações, BDRs, FIIs e ETFs por `/v1/search`, lê cadastro e preços da OBM e registra origem, paginação, erros e `request_uri`; veja `docs/coleta-obm.md`. Para ações, lê também `/fundamentals` e guarda as séries fornecidas pela OBM.
 - O parser manual de TSV/CSV, o piloto preparado de arquivos CVM e o comando `import-tsv` foram removidos. A OBM é a **única integração externa para dados observados**; não crie fallback para CVM, B3, brapi, arquivos ou entrada manual de contas financeiras.
-- O analisador Python calcula médias e máximas a partir dos preços OBM guardados no SQLite. Os fundamentos mostrados na interface são valores publicados pela OBM, identificados como tal.
+- O analisador Python calcula médias e máximas a partir dos preços OBM guardados no SQLite, além de Graham e EBITDA quando há insumos compatíveis. Preserve a distinção entre valores publicados e calculados; veja `docs/calculo-ebitda.md`. Ausência de contas não autoriza inventar valores nem buscar outra fonte.
 
 ## Fronteiras da arquitetura
 
 - **Java 21 + Gradle (`java-collector/`)**: cliente OBM, validação do JSON, escrita dos dados observados e logs.
 - No coletor Java, organize cada objeto em `modules/` com pacote próprio, como `modules/datasource/{model,repository,service}`. Use nomes de pacote em minúsculas. Repositórios concentram SQL da entidade; serviços coordenam casos de uso e transações; parsers transformam JSON da OBM em objetos de domínio. Mantenha `.gitkeep` nas subpastas ainda sem implementação e não crie classes vazias para funcionalidades futuras.
 - **SQLite (`java-collector/src/main/resources/schema.sql`, `data/`)**: contrato local compartilhado entre Java e Python. `SchemaInitializer` cria o esquema inicial; não há migrações automáticas. Bancos incompatíveis exigem um novo arquivo.
-- **Python (`python-analyzer/`)**: lê preços observados, calcula médias e máximas e mantém as preferências locais da watchlist. Não chama APIs financeiras externas.
+- **Python (`python-analyzer/`)**: lê observações, calcula estatísticas de preços, Graham e o EBITDA alternativo, e mantém as preferências locais da watchlist. Não chama APIs financeiras externas.
 - **Streamlit (`interface/`)**: apresenta dados e recebe parâmetros. Aciona funções locais do analisador Python; regras financeiras ficam no analisador.
 - A integração é por banco SQLite e processos locais. Não introduza servidor HTTP, autenticação multiusuário, Docker ou microsserviços sem novo requisito.
 - A interface planejada é Streamlit; tarefas de banco, coleta ou análise não dependem de desenho prévio de telas.
@@ -52,4 +52,4 @@
 - A interface implementada usa Streamlit com ECharts; consulte [pesquisa e histórico de ativos](docs/tela-historico-ativos.md). A busca por nome/ticker chama o coletor Java, os preços são persistidos no SQLite e o Python calcula as estatísticas antes da visualização. Execute `mise exec -- gradle -p java-collector installDist` para preparar o executável usado pela tela.
 - Ao implementar Streamlit, mostre período, moeda e avisos de qualidade junto aos dados apresentados. Preserve a fonte e a URI no SQLite para rastreabilidade, sem exibi-las nas tabelas de preços; a seção de logs pode mostrar a origem das coletas.
 - Trate estados de ausência de dados, atualização em andamento e erro com mensagens claras. Mantenha navegação e formulários acessíveis por teclado e com rótulos compreensíveis.
-- A interface deve exibir os resultados das estatísticas de preços produzidas pelo módulo Python e os fundamentos recebidos da OBM com essa identificação.
+- A interface apresenta as análises produzidas pelo Python e os fundamentos recebidos. Identifique resultados calculados no contexto apropriado, sem reintroduzir rótulos de fornecedor ou legendas redundantes removidos pelo usuário.

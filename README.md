@@ -1,65 +1,133 @@
-# Análise fundamentalista local
+# Análise B3
 
-Aplicação local para consultar tickers da B3 disponíveis na **API OBM**. O coletor Java descobre a classe do ativo e grava cadastro, preços e, para ações, fundamentos no SQLite. O analisador Python calcula estatísticas dos preços; a interface Streamlit mostra os dados e as análises disponíveis. A [política de fonte única](docs/fonte-unica-obm.md) define o escopo e os limites atuais.
+Aplicação local para pesquisar ativos da B3, consultar cotações históricas, acompanhar indicadores fundamentalistas e calcular o número de Graham quando houver dados compatíveis. O projeto usa Java para coleta, SQLite para persistência e Python com Streamlit e ECharts para análise e apresentação.
 
-## Preparar o ambiente
+## Funcionalidades
 
-Na raiz do projeto, com `mise` instalado:
+- Pesquisa de ações, BDRs, FIIs e ETFs por nome ou ticker.
+- Página dedicada ao ativo, com cotação, variação de 12 meses e indicadores de resumo quando disponíveis; ações também exibem EBITDA de 12 meses, publicado ou calculado com insumos compatíveis.
+- Gráficos de preços com janelas de 5 ou 10 anos, data final selecionável, zoom e bases bruta ou ajustada separadas.
+- Comparação anual da média dos fechamentos, maior fechamento e maior máxima diária.
+- Indicadores de ações organizados em **Principais**, **Histórico completo** e **Preço justo**.
+- Histórico de indicadores com grupos recolhíveis, filtros fiscais por ano ou mês, valores abreviados, consulta do valor completo e gráfico do indicador selecionado.
+- Cálculo alternativo de EBITDA de 12 meses quando o valor publicado estiver ausente e houver contas compatíveis no banco.
+- Watchlist com anotações pessoais e histórico das operações de atualização.
+- Layout adaptável ao tamanho da janela e ao zoom do navegador, com rolagem interna nas tabelas extensas.
+
+Os dados financeiros são obtidos exclusivamente pela API OBM. A cobertura e a profundidade do histórico dependem do ativo e do acesso disponível à credencial configurada.
+
+## Executar o aplicativo
+
+Execute os comandos abaixo na raiz do repositório. É necessário ter o `mise` instalado e conexão com a internet para a preparação inicial.
+
+### 1. Preparar as ferramentas e dependências
 
 ```bash
 mise install --locked java python gradle
-mise exec -- python -m pip install -e './python-analyzer[dev,ui]'
+mise exec -- python -m pip install -e './python-analyzer[ui]'
 mise exec -- gradle -p java-collector installDist
 ```
 
-O [mise.toml](mise.toml) e o `mise.lock` fixam Java, Python e Gradle. A primeira instalação exige internet. A chave da OBM deve estar em `OBM_API_KEY`; você pode guardá-la em `.env` local, ignorado pelo Git, com permissão `600`. O arquivo deve conter `OBM_API_KEY=<sua-chave>`. Nunca passe a chave como argumento do coletor.
+As versões de Java, Python e Gradle estão fixadas em [mise.toml](mise.toml) e [mise.lock](mise.lock). O projeto utiliza o ambiente Python `.venv`, configurado pelo `mise`.
 
-## Criar o banco e coletar um ticker
+### 2. Configurar o acesso aos dados
 
-Os comandos abaixo são executados na raiz do projeto. Substitua `WEGE3` por qualquer **ação, BDR, FII ou ETF** listado pela OBM e ajuste as datas. O ticker não precisa estar previamente cadastrado.
+Configure a variável de ambiente `OBM_API_KEY` ou crie um arquivo `.env` na raiz do projeto com este formato:
 
-```bash
-mise exec -- gradle -p java-collector run --args="init-db ../data/obm.db"
-set -a
-. ./.env
-set +a
-mise exec -- gradle -p java-collector run --args="collect-prices ../data/obm.db WEGE3 2021-01-01 2026-11-30"
+```dotenv
+OBM_API_KEY=SUBSTITUA_PELA_SUA_CHAVE
 ```
 
-O coletor consulta `/v1/search`, confirma o cadastro exato na rota da classe e percorre as páginas de `/prices`. Para ações, há também o comando:
+O valor acima é apenas um marcador. A interface lê o `.env` automaticamente. Esse arquivo é ignorado pelo Git; mantenha credenciais reais fora de commits, capturas de tela e documentação. Não passe a chave como argumento dos comandos do coletor.
+
+### 3. Iniciar a interface
 
 ```bash
-mise exec -- gradle -p java-collector run --args="collect-fundamentals ../data/obm.db WEGE3"
-```
-
-Fundamentos da OBM são armazenados com período, origem primária, checksum e data de coleta. Eles **não são apresentados como cálculos próprios do projeto**. A coleta e seus erros ficam em `import_logs`. Consulte detalhes de paginação, bases dos preços e limites no [roteiro da OBM](docs/coleta-obm.md).
-
-## Ler os dados
-
-```bash
-sqlite3 -header -column data/obm.db \
-  "SELECT price_date, close, adjusted_close, high FROM market_prices ORDER BY price_date DESC LIMIT 10;"
-sqlite3 -header -column data/obm.db \
-  "SELECT metric_code, fiscal_period, value FROM obm_fundamentals ORDER BY fiscal_period DESC LIMIT 20;"
 mise exec -- streamlit run interface/app.py --server.address 127.0.0.1
 ```
 
-O banco padrão da interface é `data/obm.db`. Se ele não existir, a própria tela oferece **Criar banco SQLite**. Na seção **Ativos**, pesquise por nome ou ticker ou escolha um ativo já coletado. Abrir um ativo leva à página **Detalhes do ativo**, que permite trocar de ativo ou voltar à lista; a coleta também fica nessa página. O botão de coleta usa o executável Java criado por `installDist`, e a interface lê `OBM_API_KEY` do ambiente ou do `.env` local. Cinco cartões mostram a última cotação armazenada, sua variação diária, a variação de 12 meses, P/L, P/VP e DY de 12 meses; fundamentos ausentes aparecem como **Ausente**. Os botões do gráfico oferecem apenas **5 anos** ou **10 anos**, com seleção da data final e da base bruta ou ajustada. A comparação anual segue a mesma janela. Cada seção do detalhe pode ser recolhida separadamente; os gráficos usam SVG, área preenchida na série de preços e textos maiores para leitura. Em **Indicadores**, o cabeçalho destaca o ativo e o seletor; o botão compacto **Atualizar** e o status da coleta ficam ao lado. **Principais** apresenta métricas em três temas, com cartões em três colunas em telas largas. **Histórico completo** agrupa indicadores por tema e compara os últimos 5 ou 10 anos. Valores monetários incluem unidade, abreviação, opção detalhada e tooltip com o valor completo. Anos sem dados ficam ocultos por padrão, e **Mostrar ausentes** os revela. Setas mostram a direção anual, e selecionar uma linha abre o gráfico do indicador. Os filtros por ano e mês exibem as datas fiscais exatas. **Preço justo** apresenta a estimativa de Graham. Para resumir preços no terminal, execute em `python-analyzer/`:
+Abra o endereço informado no terminal, normalmente `http://127.0.0.1:8501`.
+
+Se ainda não houver banco, a tela **Primeiro acesso** oferece a ação **Preparar dados**. Depois:
+
+1. Abra **Ativos** e pesquise por nome ou ticker.
+2. Selecione **Abrir ativo** em um resultado.
+3. Escolha o intervalo e use **Coletar cotações**.
+4. Para ações, use **Coletar fundamentos** para disponibilizar os indicadores.
+5. Consulte o histórico na página do ativo e as análises na seção **Indicadores**.
+
+A pesquisa e as atualizações exigem conexão e uma credencial válida. Dados já coletados podem ser consultados sem acesso à API.
+
+## Navegação
+
+| Seção | Conteúdo |
+| --- | --- |
+| Visão geral | Contagens, ativos acompanhados e situação da última coleta. |
+| Ativos | Pesquisa e seleção dos ativos já coletados. A seleção abre os detalhes, com gráficos, comparação anual e atualização dos dados. |
+| Indicadores | Cartões principais, histórico completo e número de Graham para ações. |
+| Watchlist | Lista de acompanhamento com notas pessoais. |
+| Atualizações e logs | Situação, data, ativo e resultado das operações de coleta. |
+
+Na página de um ativo é possível trocar diretamente para outro ou voltar à lista. As seções de resumo, gráficos e atualização podem ser recolhidas individualmente.
+
+O histórico de indicadores oculta valores e anos ausentes por padrão; **Mostrar ausentes** permite incluí-los. As datas fiscais, unidades e bases dos preços ajudam a interpretar os valores. As telas usam rótulos diretos, sem identificação do fornecedor ou instruções redundantes dos controles.
+
+## Organização do projeto
+
+| Diretório | Responsabilidade |
+| --- | --- |
+| `java-collector/` | Integração com a API, validação, persistência e registro das coletas. Os módulos Java são organizados por domínio. |
+| `python-analyzer/` | Consultas, estatísticas de preços e cálculos de Graham e EBITDA com dados compatíveis. |
+| `interface/` | Telas Streamlit, componentes visuais, formatação e gráficos ECharts. |
+| `data/` | Bancos SQLite de uso local, ignorados pelo Git. |
+| `docs/` | Documentação de uso, arquitetura, decisões e referência visual. |
+
+O fluxo é **API → coletor Java → SQLite → analisador Python → interface**. O banco padrão é `data/obm.db`: os dados persistem em arquivo entre execuções, não apenas em memória. Valores financeiros mantêm representação decimal; ausência de informação não é tratada como zero.
+
+O visual segue a [referência do OpenPencil](docs/design/analise-b3.fig). A fonte Inter é servida pelo próprio aplicativo e acompanha sua [licença OFL](interface/static/fonts/Inter-OFL.txt).
+
+## Uso pelo terminal
+
+Os comandos Java disponíveis são `search-assets`, `init-db`, `collect-prices` e `collect-fundamentals`. Consulte os parâmetros e exemplos no [guia de coleta](docs/coleta-obm.md). Para usar o coletor diretamente, a credencial precisa estar disponível no ambiente do processo.
+
+Para calcular estatísticas mensais de um ticker já coletado:
 
 ```bash
-mise exec -- python -m analyzer.analytics ../data/obm.db WEGE3 --period month
+mise exec -- python -m analyzer.analytics data/obm.db WEGE3 --period month
 ```
+
+Substitua o ticker pelo ativo desejado. O analisador também aceita os períodos `latest`, `day`, `week`, `year` e `all`, além de filtros `--start` e `--end` em formato `AAAA-MM-DD`.
+
+## Desenvolvimento e verificações
+
+Instale as dependências de desenvolvimento e execute as verificações dos módulos alterados:
+
+```bash
+mise exec -- python -m pip install -e './python-analyzer[dev,ui]'
+mise exec -- gradle -p java-collector test
+mise exec -- python -m pytest python-analyzer/tests
+```
+
+O [processo de desenvolvimento](docs/processo-de-desenvolvimento.md) descreve requisitos, critérios de aceite, acessibilidade, testes e revisão de entrega.
 
 ## Limites atuais
 
-- O histórico disponível varia por ticker. Um período solicitado pode ter dias sem negociação; o aplicativo não cria preços artificiais.
-- A coleta implementada guarda cadastro, preços e, para ações, fundamentos publicados pela OBM. O Python calcula médias e máximas dos preços armazenados. A busca por nome e os gráficos de 5 a 10 anos estão na interface. Uma coleta longa bloqueia a tela até o coletor terminar; ela pode levar minutos e consumir a cota da API.
-- O esquema inicial está em `java-collector/src/main/resources/schema.sql`. Não há migrações automáticas. Se um banco antigo for incompatível, crie outro arquivo com `init-db <banco.db>`; os arquivos antigos não são apagados.
+- A cotação exibida é a última disponível no banco; não representa necessariamente o preço em tempo real.
+- As janelas de 5 e 10 anos exibem somente os registros disponíveis. Lacunas e cobertura parcial não são preenchidas com dados artificiais.
+- Fundamentos e Graham estão disponíveis no fluxo atual somente para ações. A estimativa exige insumos compatíveis e pode ficar ausente.
+- O cálculo alternativo de EBITDA exige depreciação/amortização de 12 meses e EBIT (ou lucro líquido, tributos e despesas financeiras líquidas compatíveis). O banco atual não contém todos esses insumos; nesses casos o EBITDA continua ausente. Consulte as [regras do cálculo](docs/calculo-ebitda.md).
+- A rota de demonstrações financeiras completas não é processada. Não há importação manual de CSV, integração com outras fontes ou preenchimento manual de contas financeiras.
+- As coletas são síncronas e podem bloquear a interação da sessão durante sua execução. Atualização em segundo plano, backup, restauração e tela de opções permanecem pendentes.
+- O SQLite usa um esquema inicial único, sem migrações automáticas. Bancos antigos incompatíveis exigem um novo arquivo; a aplicação não os converte.
 
-Veja o [estado do projeto](docs/estado-do-projeto.md) antes de iniciar uma nova etapa. Os bancos em `data/*.db` são locais e ignorados pelo Git.
+O projeto tem finalidade educacional e analítica. O número de Graham é uma comparação matemática, sem promessa de valorização ou recomendação de compra e venda.
 
-O [processo de desenvolvimento](docs/processo-de-desenvolvimento.md) reúne priorização, requisitos, critérios de aceite, diretrizes de UX, arquitetura, testes e revisão de entrega para este projeto.
+## Documentação
 
-O visual segue o [desenho do OpenPencil](docs/design/analise-b3.fig), com fonte Inter local, painéis claros e menu adaptado ao celular. A organização das telas e a validação estão na [documentação da interface](docs/interface-mvp5.md).
-
-Veja as [regras de pesquisa e histórico](docs/tela-historico-ativos.md) para interpretar janelas parciais e bases de preço.
+- [Estado do projeto e próximos passos](docs/estado-do-projeto.md)
+- [Interface e comportamento das telas](docs/interface-mvp5.md)
+- [Pesquisa, cobertura histórica e bases de preços](docs/tela-historico-ativos.md)
+- [Coleta e comandos da API](docs/coleta-obm.md)
+- [Política de fonte única](docs/fonte-unica-obm.md)
+- [Cálculo alternativo de EBITDA e insumos necessários](docs/calculo-ebitda.md)
+- [Configuração de versões com mise](docs/configuracao-mise.md)

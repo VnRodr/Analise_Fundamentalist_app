@@ -2,13 +2,16 @@
 
 Aplicação local para pesquisar ativos da B3, consultar cotações históricas, acompanhar indicadores fundamentalistas e calcular o número de Graham quando houver dados compatíveis. O projeto usa Java para coleta, SQLite para persistência e Python com Streamlit e ECharts para análise e apresentação.
 
+**Em desenvolvimento:** a barra de pesquisa ainda está incompleta. O filtro por tipo de ativo está pendente e será tratado em outra etapa.
+
 ## Funcionalidades
 
 - Pesquisa de ações, BDRs, FIIs e ETFs por nome ou ticker.
+- Botão **Coletar dados** com etapas de cotações e, para ações, fundamentos; falhas parciais permitem retomar apenas os fundamentos.
 - Página dedicada ao ativo, com cotação, variação de 12 meses e indicadores de resumo quando disponíveis; ações também exibem EBITDA de 12 meses, publicado ou calculado com insumos compatíveis.
 - Gráficos de preços com janelas de 5 ou 10 anos, data final selecionável, zoom e bases bruta ou ajustada separadas.
 - Comparação anual da média dos fechamentos, maior fechamento e maior máxima diária.
-- Indicadores de ações organizados em **Principais**, **Histórico completo** e **Preço justo**.
+- Página do ativo com áreas **Cotações** e **Indicadores**. Para ações, Indicadores reúne **Principais**, **Histórico completo** e **Preço justo**.
 - Histórico de indicadores com grupos recolhíveis, filtros fiscais por ano ou mês, valores abreviados, consulta do valor completo e gráfico do indicador selecionado.
 - Cálculo alternativo de EBITDA de 12 meses quando o valor publicado estiver ausente e houver contas compatíveis no banco.
 - Watchlist com anotações pessoais e histórico das operações de atualização.
@@ -51,10 +54,10 @@ Abra o endereço informado no terminal, normalmente `http://127.0.0.1:8501`.
 Se ainda não houver banco, a tela **Primeiro acesso** oferece a ação **Preparar dados**. Depois:
 
 1. Abra **Ativos** e pesquise por nome ou ticker.
-2. Selecione **Abrir ativo** em um resultado.
-3. Escolha o intervalo e use **Coletar cotações**.
-4. Para ações, use **Coletar fundamentos** para disponibilizar os indicadores.
-5. Consulte o histórico na página do ativo e as análises na seção **Indicadores**.
+2. Selecione **Ver ativo** em um resultado.
+3. Escolha o intervalo e use **Coletar dados**.
+4. Acompanhe as etapas: cadastro/cotações e, para ações, fundamentos automaticamente em seguida.
+5. Na página do ativo, alterne entre **Cotações** e **Indicadores** para consultar as análises.
 
 A pesquisa e as atualizações exigem conexão e uma credencial válida. Dados já coletados podem ser consultados sem acesso à API.
 
@@ -63,12 +66,13 @@ A pesquisa e as atualizações exigem conexão e uma credencial válida. Dados j
 | Seção | Conteúdo |
 | --- | --- |
 | Visão geral | Contagens, ativos acompanhados e situação da última coleta. |
-| Ativos | Pesquisa e seleção dos ativos já coletados. A seleção abre os detalhes, com gráficos, comparação anual e atualização dos dados. |
-| Indicadores | Cartões principais, histórico completo e número de Graham para ações. |
+| Ativos | Pesquisa e seleção dos ativos já coletados. A página de cada ativo reúne cotações, gráficos, comparação anual e, para ações, indicadores e número de Graham. |
 | Watchlist | Lista de acompanhamento com notas pessoais. |
 | Atualizações e logs | Situação, data, ativo e resultado das operações de coleta. |
 
-Na página de um ativo é possível trocar diretamente para outro ou voltar à lista. As seções de resumo, gráficos e atualização podem ser recolhidas individualmente.
+Na página de um ativo é possível trocar diretamente para outro ou usar **Pesquisar outro ativo** para voltar à pesquisa. Um único cabeçalho e seletor atendem às áreas **Cotações** e **Indicadores**; filtros e a aba de indicadores selecionada são mantidos durante a alternância. As seções de resumo, gráficos e atualização podem ser recolhidas individualmente.
+
+O botão **Coletar dados** atende a ativos novos e já cadastrados. Primeiro coleta cadastro e cotações; para ações, coleta fundamentos na segunda etapa. Se os fundamentos falharem, as cotações permanecem salvas e **Tentar fundamentos novamente** retoma somente a etapa pendente. Em Indicadores, o botão **Atualizar** continua permitindo atualizar apenas os fundamentos. Abrir um ativo ou alternar análises não inicia coleta automaticamente. BDRs, FIIs e ETFs executam apenas a etapa de cotações.
 
 O histórico de indicadores oculta valores e anos ausentes por padrão; **Mostrar ausentes** permite incluí-los. As datas fiscais, unidades e bases dos preços ajudam a interpretar os valores. As telas usam rótulos diretos, sem identificação do fornecedor ou instruções redundantes dos controles.
 

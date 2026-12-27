@@ -21,7 +21,7 @@ def test_search_passes_api_key_only_through_environment(tmp_path, monkeypatch):
     def run(arguments, **kwargs):
         captured["arguments"] = arguments
         captured["environment"] = kwargs["env"]
-        return SimpleNamespace(returncode=0, stderr="", stdout='{"results":[],"total":0,"page_size":50}')
+        return SimpleNamespace(returncode=0, stderr="", stdout='{"results":[],"total":0,"page_size":10}')
 
     monkeypatch.setattr(collector_bridge.subprocess, "run", run)
     assert collector_bridge.search_assets("Weg")["results"] == []

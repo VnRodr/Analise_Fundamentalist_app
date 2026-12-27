@@ -1,5 +1,3 @@
-"""Telas locais para pesquisa, cotações e fundamentos obtidos pela OBM."""
-
 import sqlite3
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -51,11 +49,11 @@ from collector_bridge import (
     CollectorError,
     api_key_available,
     collect_fundamentals,
-    collect_prices,
     collector_available,
     initialize_database,
     search_assets,
 )
+from collection_flow import CollectionResult, collect_asset, retry_fundamentals
 from indicator_catalog import (
     MAIN_CARD_LABELS,
     MAIN_INDICATORS,
@@ -66,12 +64,12 @@ from indicator_catalog import (
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATABASE = ROOT / "data" / "obm.db"
-ASSET_DETAIL_PAGE = "Detalhes do ativo"
 
 
 def _open_asset(asset: dict) -> None:
     st.session_state["selected_asset"] = asset
     st.session_state["section"] = "Ativos"
+    st.session_state["asset_view"] = "Cotações"
 
 
 def _show_asset_list() -> None:
@@ -90,6 +88,18 @@ def _switch_asset(key: str) -> None:
     ticker = st.session_state[key]
     if ticker is not None:
         st.session_state["selected_asset"] = {"ticker": ticker}
+
+
+def _keep_asset_control_state() -> None:
+    """Mantém filtros de cada ativo quando seus controles saem da tela."""
+    prefixes = (
+        "window_", "history_end_", "price_basis_", "fundamental_history_missing_",
+        "history_view_", "history_format_", "history_dates_", "history_period_",
+        "indicator_history_years_", "indicator_tab_", "collect_start_", "collect_end_",
+    )
+    for key in list(st.session_state):
+        if key.startswith(prefixes):
+            st.session_state[key] = st.session_state[key]
 
 
 def _month_year_br(period: str) -> str:
@@ -195,58 +205,31 @@ def _collected_status(rows: list[dict]) -> tuple[str, str]:
         return f"Atualizado em {_date_br(value[:10])}", "fresh"
 
 
-def _indicator_asset_header(database: Path, key: str) -> tuple[dict, list[dict]] | None:
-    companies = list_companies(database)
-    if not companies:
-        empty_state("Nenhum ativo cadastrado")
-        return None
-    by_id = {company["id"]: company for company in companies}
-    options = list(by_id)
-    current = st.session_state.get(key, options[0])
-    if current not in by_id:
-        st.session_state[key] = options[0]
-        current = options[0]
-    heading, controls = st.columns([2.3, 1.4], gap="medium", vertical_alignment="top")
-    with controls, st.container(key="indicator-asset-controls"):
-        selected = st.selectbox(
-            "Trocar ativo",
-            options,
-            index=options.index(current),
-            format_func=lambda identifier: (
-                f"{by_id[identifier]['ticker']} · {by_id[identifier]['name']}"
-            ),
-            key=key,
-            label_visibility="collapsed",
-        )
-        company = by_id[selected]
-        rows = list_fundamentals(database, company["id"])
-        if company["asset_type"] == "equities":
-            button_col, status_col = st.columns(
-                [1, 2.1], gap="small", vertical_alignment="center"
-            )
-            updated_label, freshness = _collected_status(rows)
-            with button_col.container(key="indicator-refresh-action"):
-                if st.button(
-                    "Atualizar",
-                    icon=":material/refresh:",
-                    disabled=not (collector_available() and api_key_available()),
-                    key=f"refresh_fundamentals_{company['id']}",
-                ):
-                    try:
-                        with st.spinner("Atualizando fundamentos..."):
-                            result = collect_fundamentals(database, company["ticker"])
-                        st.session_state["notice"] = result
-                        st.rerun()
-                    except CollectorError as error:
-                        st.error(message_text(error))
-            status_col.markdown(
-                f'<div class="indicator-update-status indicator-update-status--{freshness}">'
-                f"{escape(updated_label)}</div>",
-                unsafe_allow_html=True,
-            )
-    with heading:
-        asset_identity(company)
-    return company, rows
+def _fundamental_refresh_controls(database: Path, company: dict, rows: list[dict]) -> None:
+    button_col, status_col = st.columns(
+        [1, 2.1], gap="small", vertical_alignment="center"
+    )
+    updated_label, freshness = _collected_status(rows)
+    with button_col.container(key="indicator-refresh-action"):
+        if st.button(
+            "Atualizar",
+            icon=":material/refresh:",
+            disabled=not (collector_available() and api_key_available()),
+            key=f"refresh_fundamentals_{company['id']}",
+        ):
+            try:
+                with st.spinner("Atualizando fundamentos..."):
+                    result = collect_fundamentals(database, company["ticker"])
+                st.session_state.pop(f"collection_result_{company['ticker']}", None)
+                st.session_state["notice"] = result
+                st.rerun()
+            except CollectorError as error:
+                st.error(message_text(error))
+    status_col.markdown(
+        f'<div class="indicator-update-status indicator-update-status--{freshness}">'
+        f"{escape(updated_label)}</div>",
+        unsafe_allow_html=True,
+    )
 
 
 def _schema_ready(database: Path) -> bool:
@@ -298,13 +281,12 @@ def _cached_search(query: str, page: int) -> dict:
 
 def _search_panel() -> None:
     with st.container(border=True, key="panel-search"):
-        st.subheader("Pesquisar ativos", anchor=False)
         with st.form("asset_search", border=False):
             entry, action = st.columns(
                 [5, 1.2], gap="small", vertical_alignment="bottom"
             )
             query = entry.text_input(
-                "Nome ou ticker", placeholder="Weg ou WEGE3", max_chars=200
+                "Nome ou ticker", placeholder="Busque pelo nome ou ticker do ativo", max_chars=200
             )
             submitted = action.form_submit_button(
                 "Pesquisar", type="primary", width="stretch"
@@ -321,12 +303,55 @@ def _search_panel() -> None:
                 st.warning("Digite um nome ou ticker.")
 
 
-def _search_results() -> None:
+def _search_result_row(database: Path, asset: dict, company: dict | None,
+                       page: int, index: int) -> None:
+    prices = list_market_prices(database, asset["ticker"], company["market"]) if company else []
+    latest = prices[-1] if prices else None
+    change = twelve_month_change(prices)
+    with st.container(key=f"search-row-{page}-{index}"):
+        identity, quote, variation, action = st.columns(
+            [5, 1.4, 1.7, 1], gap="small", vertical_alignment="center"
+        )
+        identity.markdown(
+            '<div class="search-asset">'
+            f'<span class="search-avatar" aria-hidden="true">{escape(asset["ticker"][:2])}</span>'
+            '<div class="search-asset__text">'
+            f'<strong>{escape(asset["ticker"])}</strong>'
+            f'<span>{escape(asset["name"])}</span></div></div>',
+            unsafe_allow_html=True,
+        )
+        quote_value = f"{_currency_prefix(latest.currency)} {_money(latest.close)}" if latest else "—"
+        quote_date = latest.date.strftime("%d/%m/%Y") if latest else "Sem cotação local"
+        quote.markdown(
+            '<div class="search-quote"><span class="search-mobile-label">Cotação</span>'
+            f'<strong>{escape(quote_value)}</strong><small>{quote_date}</small></div>',
+            unsafe_allow_html=True,
+        )
+        trend, arrow = "neutral", ""
+        hint = "Histórico insuficiente para calcular a variação de 12 meses"
+        if change is not None:
+            trend = "positive" if change.percentage > 0 else "negative" if change.percentage < 0 else "neutral"
+            arrow = "↗" if change.percentage > 0 else "↘" if change.percentage < 0 else "→"
+            basis = "ajustada" if change.basis == "adjusted" else "bruta"
+            hint = (f"Base {basis} · {change.start_date:%d/%m/%Y} a {change.end_date:%d/%m/%Y}")
+        variation.markdown(
+            '<div class="search-variation"><span class="search-mobile-label">Variação · 12M</span>'
+            f'<span class="search-change search-change--{trend}" title="{escape(hint)}">'
+            f'{_percent(change.percentage) if change is not None else "—"}'
+            f'<span aria-hidden="true">{arrow}</span></span></div>',
+            unsafe_allow_html=True,
+        )
+        action.button(
+            "Ver ativo", key=f"open_search_{page}_{index}", width="stretch",
+            help=f"Ver {asset['ticker']}", on_click=_open_asset, args=(asset,),
+        )
+
+
+def _search_results(database: Path, companies: list[dict]) -> None:
     active_query = st.session_state.get("search_query")
     if not active_query:
         return
-    with st.container(border=True, key="panel-search-results"):
-        st.subheader("Resultados da pesquisa", anchor=False)
+    with st.container(key="search-results"):
         if not _collector_hint():
             return
         page = st.session_state.get("search_page", 1)
@@ -343,87 +368,136 @@ def _search_results() -> None:
         if result is None:
             return
         assets = sorted(
-            result["results"],
+            (asset for asset in result["results"] if asset["type"] in ASSET_TYPES),
             key=lambda item: item["ticker"].casefold() != active_query.casefold(),
         )
-        st.caption(f"{result['total']} resultado(s) para “{active_query}”")
-        if assets:
-            for index, asset in enumerate(assets):
-                with st.container(border=True, key=f"record-search-{page}-{index}"):
-                    identity, category, action = st.columns(
-                        [4, 1, 1.3], vertical_alignment="center"
-                    )
-                    identity.markdown(f"**{escape(asset['ticker'])}**")
-                    identity.caption(asset["name"])
-                    category.badge(ASSET_TYPES.get(asset["type"], asset["type"]))
-                    action.button(
-                        "Abrir ativo",
-                        key=f"open_search_{page}_{index}",
-                        type="primary" if index == 0 else "secondary",
-                        on_click=_open_asset,
-                        args=(asset,),
-                    )
-        else:
-            empty_state("Nenhum resultado")
-        previous, position, following = st.columns(
-            [1, 3, 1], vertical_alignment="center"
-        )
-        position.markdown(
-            f'<div class="pagination-position">Página {page}</div>',
+        st.markdown(
+            '<div class="search-results-heading">'
+            f'<h2>Resultados para <strong>“{escape(active_query)}”</strong></h2>'
+            f'<span>{result["total"]} resultado(s) · {len(assets)} nesta página</span></div>',
             unsafe_allow_html=True,
         )
-        if previous.button("Anterior", disabled=page <= 1):
-            st.session_state["search_page"] = page - 1
-            st.session_state["search_pending"] = True
-            st.session_state.pop("search_payload", None)
-            st.rerun()
-        if following.button(
-            "Próxima", disabled=page * result["page_size"] >= result["total"]
-        ):
-            st.session_state["search_page"] = page + 1
-            st.session_state["search_pending"] = True
-            st.session_state.pop("search_payload", None)
-            st.rerun()
+        if assets:
+            by_ticker = {company["ticker"]: company for company in companies}
+            groups = {}
+            for index, asset in enumerate(assets):
+                groups.setdefault(asset["type"], []).append((index, asset))
+            group_names = {"equities": "Ações", "fiis": "FIIs", "etfs": "ETFs", "bdrs": "BDRs"}
+            for asset_type, members in groups.items():
+                with st.container(border=True, key=f"search-group-{asset_type}"):
+                    st.markdown(
+                        '<div class="search-group-heading">'
+                        '<h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+                        'stroke-width="1.6" aria-hidden="true"><path d="M4 20v-5m5 5v-8m5 8V9m5 11V4'
+                        'M3 11l6-5 5 2 6-6"/></svg>'
+                        f'{group_names[asset_type]} <span class="search-group-count">{len(members)}</span></h3>'
+                        '<span>Cotação</span><span>Variação · 12M</span><span></span></div>',
+                        unsafe_allow_html=True,
+                    )
+                    for index, asset in members:
+                        _search_result_row(database, asset, by_ticker.get(asset["ticker"]), page, index)
+            st.caption(
+                "Cotações armazenadas no banco local. A variação considera os últimos 12 meses disponíveis. "
+                "— indica dados ausentes ou histórico insuficiente."
+            )
+        else:
+            empty_state("Nenhum resultado", "Tente outro nome ou ticker de um ativo B3.")
+        with st.container(key="search-pagination"):
+            previous, position, following = st.columns(
+                [1, 3, 1], vertical_alignment="center"
+            )
+            position.markdown(
+                f'<div class="pagination-position">Página {page}</div>',
+                unsafe_allow_html=True,
+            )
+            if previous.button("Anterior", disabled=page <= 1):
+                st.session_state["search_page"] = page - 1
+                st.session_state["search_pending"] = True
+                st.session_state.pop("search_payload", None)
+                st.rerun()
+            if following.button(
+                "Próxima", disabled=page * result["page_size"] >= result["total"]
+            ):
+                st.session_state["search_page"] = page + 1
+                st.session_state["search_pending"] = True
+                st.session_state.pop("search_payload", None)
+                st.rerun()
+
+
+def _run_asset_collection(database: Path, ticker: str, asset_type: str,
+                          start: date, end: date, previous: CollectionResult | None = None) -> None:
+    steps = 2 if asset_type == "equities" else 1
+    with st.status("Coletando dados...", expanded=True) as status:
+        def progress(stage: str, state: str) -> None:
+            number, label = (1, "Cotações") if stage == "prices" else (2, "Fundamentos")
+            if state == "running":
+                status.update(label=f"Etapa {number} de {steps} · {label}")
+                st.write(f"{number}. Coletando {label.lower()}...")
+            elif state == "complete":
+                st.write(f"✓ {label} concluídos" if stage == "fundamentals" else "✓ Cotações concluídas")
+
+        result = (
+            retry_fundamentals(database, previous, progress=progress)
+            if previous is not None
+            else collect_asset(database, ticker, asset_type, start, end, progress=progress)
+        )
+        if result.complete:
+            message = "Coleta concluída: cotações e fundamentos atualizados." if steps == 2 else "Coleta concluída: cotações atualizadas."
+            level = "success"
+            status.update(label="Coleta concluída", state="complete", expanded=False)
+        elif result.failed_stage == "fundamentals":
+            message = "Cotações salvas. A coleta de fundamentos não foi concluída."
+            level = "warning"
+            status.update(label="Coleta parcialmente concluída", state="error")
+        else:
+            message = "A coleta de cotações não foi concluída."
+            level = "error"
+            status.update(label="Coleta não concluída", state="error")
+    st.session_state[f"collection_result_{ticker}"] = result
+    st.session_state["notice"] = {"level": level, "message": message}
+    st.rerun()
 
 
 def _collect_panel(database: Path, ticker: str, asset_type: str) -> None:
     with st.container(border=True, key=f"panel-collect-{ticker}"):
-        st.subheader("Coletar histórico")
+        st.subheader("Coletar dados")
         if not _collector_hint():
             return
         with st.form(f"collect_{ticker}", border=False):
+            start_key, end_key = f"collect_start_{ticker}", f"collect_end_{ticker}"
+            st.session_state.setdefault(start_key, years_before(date.today(), 10))
+            st.session_state.setdefault(end_key, date.today())
             first, last = st.columns(2)
             start = first.date_input(
                 "Data inicial",
-                value=years_before(date.today(), 10),
+                value=None,
                 format="DD/MM/YYYY",
-                key=f"collect_start_{ticker}",
+                key=start_key,
             )
             end = last.date_input(
                 "Data final",
-                value=date.today(),
+                value=None,
                 format="DD/MM/YYYY",
-                key=f"collect_end_{ticker}",
+                key=end_key,
             )
-            submitted = st.form_submit_button("Coletar cotações", type="primary")
+            submitted = st.form_submit_button("Coletar dados", type="primary")
         if submitted:
-            try:
-                with st.spinner("Atualizando cotações..."):
-                    result = collect_prices(database, ticker, start, end)
-                st.session_state["notice"] = result
-                st.rerun()
-            except CollectorError as error:
-                st.error(message_text(error))
-        if asset_type == "equities" and st.button(
-            "Coletar fundamentos", key=f"fundamentals_{ticker}"
-        ):
-            try:
-                with st.spinner("Atualizando fundamentos..."):
-                    result = collect_fundamentals(database, ticker)
-                st.session_state["notice"] = result
-                st.rerun()
-            except CollectorError as error:
-                st.error(message_text(error))
+            if start is None or end is None:
+                st.error("Informe as datas inicial e final.")
+            elif start > end:
+                st.error("A data inicial deve ser anterior à data final.")
+            else:
+                try:
+                    _run_asset_collection(database, ticker, asset_type, start, end)
+                except CollectorError as error:
+                    st.error(message_text(error))
+        previous = st.session_state.get(f"collection_result_{ticker}")
+        if previous is not None and not previous.complete:
+            st.error(message_text(previous.error))
+            if previous.failed_stage == "fundamentals" and st.button(
+                "Tentar fundamentos novamente", key=f"retry_fundamentals_{ticker}"
+            ):
+                _run_asset_collection(database, ticker, asset_type, start, end, previous)
 
 
 def show_overview(database: Path) -> None:
@@ -794,8 +868,10 @@ def _show_history(database: Path, company: dict) -> None:
             width="stretch",
             row_height=44,
         )
+    collection = st.session_state.get(f"collection_result_{ticker}")
     with st.expander(
-        "Atualizar dados deste ativo", key=f"collect_section_{ticker}"
+        "Atualizar dados deste ativo", key=f"collect_section_{ticker}",
+        expanded=collection is not None and not collection.complete,
     ):
         _collect_panel(database, ticker, company["asset_type"])
 
@@ -804,28 +880,26 @@ def show_companies(database: Path) -> None:
     if st.session_state.get("selected_asset"):
         show_asset_detail(database)
         return
-    page_header("Ativos")
-    search, local = st.columns([1.55, 1], gap="medium")
-    with search:
+    companies = list_companies(database)
+    with st.container(key="asset-search-page"):
+        page_header("Encontre seu próximo ativo", "Pesquise por nome ou ticker e explore os resultados em um só lugar.")
         _search_panel()
-    with local, st.container(border=True, key="panel-local-assets"):
-        st.subheader("Ativos já coletados", anchor=False)
-        companies = list_companies(database)
-        by_ticker = {company["ticker"]: company for company in companies}
-        if companies:
-            st.selectbox(
-                "Escolha um ativo",
-                list(by_ticker),
-                index=None,
-                format_func=lambda ticker: f"{ticker} · {by_ticker[ticker]['name']}",
-                placeholder="Selecionar ativo",
-                label_visibility="collapsed",
-                key="collected_asset_choice",
-                on_change=_open_collected_asset,
-            )
-        else:
-            empty_state("Nenhum ativo coletado")
-    _search_results()
+        _search_results(database, companies)
+        with st.expander("Ativos já coletados", expanded=not st.session_state.get("search_query")):
+            by_ticker = {company["ticker"]: company for company in companies}
+            if companies:
+                st.selectbox(
+                    "Escolha um ativo",
+                    list(by_ticker),
+                    index=None,
+                    format_func=lambda ticker: f"{ticker} · {by_ticker[ticker]['name']}",
+                    placeholder="Selecionar ativo",
+                    label_visibility="collapsed",
+                    key="collected_asset_choice",
+                    on_change=_open_collected_asset,
+                )
+            else:
+                empty_state("Nenhum ativo coletado")
 
 
 def show_asset_detail(database: Path) -> None:
@@ -834,25 +908,46 @@ def show_asset_detail(database: Path) -> None:
     companies = list_companies(database)
     by_ticker = {company["ticker"]: company for company in companies}
     company = by_ticker.get(ticker)
-    st.button("← Voltar aos ativos", on_click=_show_asset_list)
+    view = st.session_state.setdefault("asset_view", "Cotações")
+    if not company or company["asset_type"] != "equities":
+        view = "Cotações"
+        st.session_state["asset_view"] = view
+    fundamentals = (
+        list_fundamentals(database, company["id"])
+        if company and view == "Indicadores"
+        else None
+    )
+    st.button("← Pesquisar outro ativo", on_click=_show_asset_list)
     heading, switcher = st.columns([2.3, 1.4], gap="medium", vertical_alignment="top")
     with heading:
         asset_identity(company or selected)
-    if companies:
-        options = list(by_ticker)
-        key = f"switch_asset_{ticker}"
-        switcher.selectbox(
-            "Trocar de ativo",
-            options,
-            index=options.index(ticker) if ticker in by_ticker else None,
-            format_func=lambda item: f"{item} · {by_ticker[item]['name']}",
-            key=key,
-            on_change=_switch_asset,
-            args=(key,),
-            placeholder="Selecione outro ativo",
-        )
+    with switcher, st.container(key="asset-header-controls"):
+        if companies:
+            options = list(by_ticker)
+            key = f"switch_asset_{ticker}"
+            st.selectbox(
+                "Trocar de ativo",
+                options,
+                index=options.index(ticker) if ticker in by_ticker else None,
+                format_func=lambda item: f"{item} · {by_ticker[item]['name']}",
+                key=key,
+                on_change=_switch_asset,
+                args=(key,),
+                placeholder="Selecione outro ativo",
+                label_visibility="collapsed",
+            )
+        if fundamentals is not None:
+            _fundamental_refresh_controls(database, company, fundamentals)
     if company:
-        _show_history(database, company)
+        if company["asset_type"] == "equities":
+            st.segmented_control(
+                "Análise do ativo", ("Cotações", "Indicadores"),
+                required=True, key="asset_view", label_visibility="collapsed",
+            )
+        if view == "Indicadores":
+            _show_asset_indicators(database, company, fundamentals)
+        else:
+            _show_history(database, company)
     else:
         empty_state("Este ativo ainda não foi coletado")
         _collect_panel(database, ticker, selected.get("type", ""))
@@ -929,35 +1024,25 @@ def _fundamentals_base(rows: list[dict]) -> None:
     )
 
 
-def show_indicators(database: Path) -> None:
+def _show_asset_indicators(database: Path, company: dict, rows: list[dict]) -> None:
     with st.container(key="indicators-page"):
-        _show_indicators_page(database)
-
-
-def _show_indicators_page(database: Path) -> None:
-    selected = _indicator_asset_header(database, "company_indicators")
-    if selected is None:
-        return
-    company, rows = selected
-    if company["asset_type"] != "equities":
-        st.info("Indicadores disponíveis somente para ações.")
-        return
-    primary_tab, history_tab, fair_value_tab = st.tabs(
-        ("Principais", "Histórico completo", "Preço justo")
-    )
-    with primary_tab:
-        _fundamentals_base(rows)
-        if rows:
-            _show_primary_indicators(rows, company["currency"])
-        else:
-            st.info("Sem fundamentos para esta ação.")
-    with history_tab:
-        if rows:
-            show_indicator_history(rows, company)
-        else:
-            st.info("Sem fundamentos para esta ação.")
-    with fair_value_tab:
-        _show_fair_value(database, company, rows)
+        primary_tab, history_tab, fair_value_tab = st.tabs(
+            ("Principais", "Histórico completo", "Preço justo"),
+            key=f"indicator_tab_{company['id']}", on_change="rerun",
+        )
+        with primary_tab:
+            _fundamentals_base(rows)
+            if rows:
+                _show_primary_indicators(rows, company["currency"])
+            else:
+                st.info("Sem fundamentos para esta ação.")
+        with history_tab:
+            if rows:
+                show_indicator_history(rows, company)
+            else:
+                st.info("Sem fundamentos para esta ação.")
+        with fair_value_tab:
+            _show_fair_value(database, company, rows)
 
 
 def _show_primary_indicators(rows: list[dict], currency: str) -> None:
@@ -1196,14 +1281,15 @@ def main() -> None:
         f"<style>{(ROOT / 'interface/styles.css').read_text(encoding='utf-8')}</style>"
     )
     brand()
+    _keep_asset_control_state()
     pages = {
         "Visão geral": show_overview,
         "Ativos": show_companies,
-        "Indicadores": show_indicators,
         "Watchlist": show_watchlist,
         "Atualizações e logs": show_logs,
     }
-    if st.session_state.get("section") == ASSET_DETAIL_PAGE:
+    previous_section = st.session_state.get("section")
+    if previous_section is not None and previous_section not in pages:
         st.session_state["section"] = "Ativos"
     selected_page = st.sidebar.radio(
         "Seção",
@@ -1230,7 +1316,11 @@ def main() -> None:
         st.warning("Banco incompatível com esta versão.")
         return
     if notice := st.session_state.pop("notice", None):
-        st.success(message_text(notice))
+        if isinstance(notice, dict):
+            show = {"success": st.success, "warning": st.warning, "error": st.error}.get(notice["level"], st.info)
+            show(message_text(notice["message"]))
+        else:
+            st.success(message_text(notice))
     try:
         pages[selected_page](database)
     except (OSError, sqlite3.Error, ValueError) as error:

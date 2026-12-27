@@ -14,7 +14,7 @@ public final class ObmAssetSearchService {
 
     public ObmCompanyParser.SearchPage search(String query, int page)
             throws IOException, InterruptedException {
-        int size = 50;
+        int size = 10;
         byte[] response = client.fetch(client.searchUri(query, page, size));
         return parser.parseSearchPage(response, page, size);
     }
